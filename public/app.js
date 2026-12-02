@@ -344,10 +344,10 @@ function invoices() {
   let q = '', st = 'all';
   const draw = () => {
     const rows = db.invoices.filter(i => (st === 'all' || statusOf(i) === st) &&
-      (i.no + i.billTo.name).toLowerCase().includes(q.toLowerCase())).sort((a, b) => b.date.localeCompare(a.date) || b.no.localeCompare(a.no));
+      (i.no + ' ' + i.billTo.name + ' ' + (i.quoteNo || '') + ' ' + (i.poNo || '')).toLowerCase().includes(q.toLowerCase())).sort((a, b) => b.date.localeCompare(a.date) || b.no.localeCompare(a.no));
     document.getElementById('rows').innerHTML = rows.map(i => `<tr class="click" onclick="location.hash='#/view/${i.id}'"><td>${esc(i.no)}<small class="dt">${fmtDate(i.date)}</small></td><td style="white-space:nowrap">${fmtDate(i.date)}</td><td>${esc(i.billTo.name)}</td><td class="n">₹${money0(calc(i).rounded)}</td><td><span class="badge ${statusOf(i)}">${statusOf(i)}</span></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No invoices</td></tr>';
   };
-  $app.innerHTML = `<h1>Invoices</h1><div class="toolbar"><input id="q" placeholder="Search invoice no. or customer">
+  $app.innerHTML = `<h1>Invoices</h1><div class="toolbar"><input id="q" placeholder="Search invoice no., customer, quote or PO no.">
     <div class="seg" id="st">${[['all', 'All'], ['unpaid', 'Unpaid'], ['overdue', 'Overdue'], ['paid', 'Paid']].map(([k, l]) => `<button class="${k === 'all' ? 'on' : ''}" data-st="${k}">${l}<em>${k === 'all' ? db.invoices.length : db.invoices.filter(i => statusOf(i) === k).length}</em></button>`).join('')}</div></div>
     <div class="card"><table class="inv"><tr><th>Invoice</th><th>Date</th><th>Customer</th><th class="n">Total</th><th>Status</th></tr><tbody id="rows"></tbody></table></div>`;
   document.getElementById('q').oninput = e => { q = e.target.value; draw(); };
@@ -393,7 +393,10 @@ function editor(id) {
       <div class="field"><label>Due date <span class="muted" id="duehint" style="font-weight:400">· ${dueHint()}</span></label><input id="due" type="date" value="${inv.dueDate}"></div>
       <div class="field"><label>Customer (autofill)</label><button class="sel" id="cust" type="button"><span>${esc((db.customers.find(c => c.id === inv.customerId) || {}).name || 'Select customer')}</span></button></div>
       <div class="field"><label>GST % (${G ? 'default for items' : 'total'})</label><input id="gstRate" type="number" step="0.01" min="0" value="${inv.gstRate}" placeholder="0"></div>
-      <div class="field"><label>Tax type</label><button type="button" class="sel" id="taxType"><span></span></button></div></div></div>
+      <div class="field"><label>Tax type</label><button type="button" class="sel" id="taxType"><span></span></button></div>
+      <div class="field"><label>Quote No. <span class="muted" style="font-weight:400">(optional)</span></label><input id="quoteNo" value="${esc(inv.quoteNo || '')}" placeholder="Enter quote no."></div>
+      <div class="field"><label>PO No. <span class="muted" style="font-weight:400">(optional)</span></label><input id="poNo" value="${esc(inv.poNo || '')}" placeholder="Customer's purchase order no."></div>
+      <div class="field"><label>PO date <span class="muted" style="font-weight:400">(optional)</span></label><input id="poDate" type="date" value="${esc(inv.poDate || '')}"></div></div></div>
     <div class="row" style="align-items:stretch">${party('billTo', 'Bill To')}${sameShip ? '' : party('shipTo', 'Ship To')}</div>
     <div class="opts"><label><input type="checkbox" id="same" ${sameShip ? 'checked' : ''}> Ship To same as Bill To</label>
       <label><input type="checkbox" id="lnd" ${LD ? 'checked' : ''}> Show date on each item</label></div>
@@ -437,6 +440,7 @@ function editor(id) {
   const bind = () => {
     const $ = s => document.getElementById(s);
     $('no').oninput = e => inv.no = e.target.value;
+    ['quoteNo', 'poNo', 'poDate'].forEach(k => $(k).oninput = e => { inv[k] = e.target.value; });
     // moving the invoice date keeps the same number of days to the due date
     $('date').oninput = e => { const gap = daysBetween(inv.date, inv.dueDate); inv.date = e.target.value; if (inv.date) { inv.dueDate = addDays(inv.date, isNaN(gap) ? dueDays() : gap); $('due').value = inv.dueDate; } $('duehint').textContent = '· ' + dueHint(); };
     $('due').oninput = e => { inv.dueDate = e.target.value; $('duehint').textContent = inv.dueDate ? '· ' + dueHint() : ''; };
@@ -513,6 +517,8 @@ function editor(id) {
       inv.lines = inv.lines.filter(l => l.item.trim());
       if (!inv.lines.length) return alert('Add at least one item');
       if (sameShip) inv.shipTo = { ...inv.billTo };
+      // optional Quote / PO details: keep only when filled in
+      ['quoteNo', 'poNo', 'poDate'].forEach(k => { inv[k] = String(inv[k] || '').trim(); if (!inv[k]) delete inv[k]; });
       inv.discount = pct(inv.discount);
       inv.lines.forEach(l => {
         l.count = +l.count; l.cost = +l.cost;
@@ -622,6 +628,14 @@ function totalRows(inv, c) {
   r.push(['Total inc. GST', c.total, ''], ['Round off', c.rounded - c.total, 'ro', 'sm'], ['INVOICE TOTAL', c.rounded, 'grand', 'grand']);
   return r.map(([label, value, kind, cls]) => ({ label, value, kind, cls: cls || '' }));
 }
+// top row of the bill: Invoice No / Date / Due, plus Quote No. and PO No. (with its date) only when filled in
+function metaRows(inv) {
+  const r = [['Invoice No.', inv.no], ['Invoice Date', fmtDate(inv.date)], ['Payment Due', fmtDate(dueOf(inv))]];
+  if (inv.quoteNo) r.push(['Quote No.', inv.quoteNo]);
+  if (inv.poNo) r.push(['PO No.', inv.poNo, inv.poDate ? 'dt. ' + fmtDate(inv.poDate) : '']);
+  else if (inv.poDate) r.push(['PO Date', fmtDate(inv.poDate)]);
+  return r;
+}
 const fmtTotal = t => t.kind === 'neg' ? '− ₹ ' + money(t.value) : t.kind === 'ro' ? `${t.value >= 0 ? '+' : '−'} ${money(Math.abs(t.value))}` : t.kind === 'grand' ? '₹ ' + money0(t.value) : '₹ ' + money(t.value);
 // which optional columns this invoice uses (same rule as the printed invoice)
 const invCols = (inv, c) => ({ LD: invDates(inv), H: inv.lines.some(l => l.hsn), U: inv.lines.some(l => l.unit), D: inv.lines.some(l => +l.disc), G: c.mixed || inv.lines.some(hasOwnGst) });
@@ -678,7 +692,7 @@ async function downloadWord(btn, name, inv) {
       try {
         const buf = await (await fetch(s.logo)).arrayBuffer();
         const img = await new Promise((ok, no) => { const im = new Image(); im.onload = () => ok(im); im.onerror = no; im.src = s.logo; });
-        const h = 60, w = Math.min(220, Math.round(img.naturalWidth * h / img.naturalHeight));
+        const h = Math.round(logoH() * 0.94), w = Math.min(Math.max(200, Math.round(logoH() * 4.2)), Math.round(img.naturalWidth * h / img.naturalHeight));
         left = [P(new ImageRun({ data: buf, transformation: { width: w, height: Math.round(w * img.naturalHeight / img.naturalWidth) } }))];
       } catch { /* no logo: keep the name */ }
     }
@@ -688,9 +702,9 @@ async function downloadWord(btn, name, inv) {
     out.push(new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, borders: noB, rows: [new TableRow({ children: [cellOf(left, { w: 45 }), cellOf(co, { w: 55 })] })] }));
     out.push(P(T('TAX INVOICE', { size: 30, bold: true, color: accent }), { align: AlignmentType.CENTER, before: 200, after: 160 }));
 
-    // invoice no / date / due
-    const meta = [['Invoice No.', inv.no], ['Invoice Date', fmtDate(inv.date)], ['Payment Due', fmtDate(dueOf(inv))]];
-    out.push(new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, borders: gridB, rows: [new TableRow({ children: meta.map(([a, b]) => cellOf([P(T(a, { size: 16, color: grey })), P(T(b, { bold: true }))], { w: 33, fill: tint })) })] }));
+    // invoice no / date / due, plus Quote No. / PO No. when filled in
+    const meta = metaRows(inv), mw = Math.floor(100 / meta.length);
+    out.push(new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, borders: gridB, rows: [new TableRow({ children: meta.map(([a, b, sub]) => cellOf([P(T(a, { size: 16, color: grey })), P(T(b, { bold: true })), ...(sub ? [P(T(sub, { size: 16, color: grey }))] : [])], { w: mw, fill: tint })) })] }));
     out.push(P(T(''), { after: 80 }));
 
     // bill to / ship to
@@ -734,7 +748,7 @@ function viewInvoice(id) {
   const inv = db.invoices.find(i => i.id === id);
   if (!inv) { location.hash = '#/invoices'; return; }
   const s = db.settings, c = calc(inv), n = inv.lines.length;
-  const due = dueOf(inv);
+  const meta = metaRows(inv);
   // optional columns are printed only when this invoice actually uses them
   const LD = invDates(inv), H = inv.lines.some(l => l.hsn), D = inv.lines.some(l => +l.disc), G = c.mixed || inv.lines.some(hasOwnGst);
   const dens = n > 18 ? ' c2' : n > 12 ? ' c1' : ''; // tighter spacing as the invoice gets longer
@@ -751,11 +765,11 @@ function viewInvoice(id) {
     <button class="btn danger" id="del">Delete</button>
     <span class="badge ${statusOf(inv)}" style="align-self:center">${statusOf(inv)}${inv.paidDate ? ' · ' + fmtDate(inv.paidDate) : ''}</span>
     <a class="btn" href="#/invoices" style="margin-left:auto">← Back</a></div>
-  <div class="paper${dens}" data-lines="${n}" style="${paperVars()}">
+  <div class="paper${dens}" data-lines="${n}" style="${paperVars()};--mc:${meta.length}">
     <div class="hd">${s.logo ? `<img src="${esc(s.logo)}" alt="${esc(s.name)}">` : `<div class="bigname">${esc(s.name)}</div>`}
       <div class="co">${s.logo ? `<b>${esc(s.name)}</b>` : ''}${esc(s.address).split('\n').join('<br>')}${s.phone ? '<br>Ph: ' + esc(s.phone) : ''}${(s.gst || s.pan) ? '<br>' + [s.gst && 'GSTIN: ' + esc(s.gst), s.pan && 'PAN: ' + esc(s.pan)].filter(Boolean).join(' &nbsp;|&nbsp; ') : ''}</div></div>
     <div class="ttl">TAX INVOICE</div>
-    <div class="meta"><div><span>Invoice No.</span><b>${esc(inv.no)}</b></div><div><span>Invoice Date</span><b>${fmtDate(inv.date)}</b></div><div><span>Payment Due</span><b>${fmtDate(due)}</b></div></div>
+    <div class="meta">${meta.map(([a, b, sub]) => `<div><span>${a}</span><b>${esc(b)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</div>`).join('')}</div>
     <div class="parties">${party('Bill To', inv.billTo)}${party('Ship To', inv.shipTo)}</div>
     <div class="scroll"><table class="items" style="min-width:520px"><thead><tr><th class="c c-sno" style="width:42px">S.No</th>${LD ? '<th class="c-date" style="width:76px">Date</th>' : ''}<th>Item</th>${H ? '<th style="width:74px">HSN/SAC</th>' : ''}<th class="q" style="width:72px">Qty</th><th class="r" style="width:78px">Rate (₹)</th>${D ? '<th class="r" style="width:54px">Disc %</th>' : ''}${G ? '<th class="r" style="width:54px">GST %</th>' : ''}<th class="r" style="width:96px">Amount (₹)</th></tr></thead><tbody>
     ${inv.lines.map((l, i) => { const lc = lineCalc(inv, l); return `<tr><td class="c c-sno">${i + 1}</td>${LD ? `<td class="c-date">${fmtDate(l.date)}</td>` : ''}<td>${esc(l.item)}${LD ? `<small class="dt">${fmtDate(l.date)}</small>` : ''}</td>${H ? `<td>${esc(l.hsn || '')}</td>` : ''}<td class="q">${num(l.count)}${l.unit ? ' ' + esc(l.unit) : ''}</td><td class="r">${money(l.cost)}</td>${D ? `<td class="r">${+l.disc ? num(l.disc) + '%' : ''}</td>` : ''}${G ? `<td class="r">${num(lc.rate)}%</td>` : ''}<td class="r">${money(lc.amount)}</td></tr>`; }).join('')}
@@ -1009,8 +1023,12 @@ function applyTheme() {
 }
 function paperVars() {
   const c = themeColor();
-  return `--pa:${mix(c, '#000000', 0.3)};--pt:${mix(c, '#ffffff', 0.55)}`;
+  return `--pa:${mix(c, '#000000', 0.3)};--pt:${mix(c, '#ffffff', 0.55)};${logoVars()}`;
 }
+// logo height on the bill, chosen in the crop & resize window (64px = the original size)
+const LOGO_MIN = 36, LOGO_MAX = 120, LOGO_DEF = 64;
+const logoH = (s = db && db.settings) => { const v = Math.round(+(s && s.logoH) || LOGO_DEF); return Math.min(LOGO_MAX, Math.max(LOGO_MIN, v)); };
+const logoVars = (h = logoH()) => `--logo-h:${h}px;--logo-w:${Math.max(200, Math.round(h * 4.2))}px`;
 
 // ---------- logo picker (resizes in the browser, stores as data URL) ----------
 function pickLogo(cb) {
@@ -1030,6 +1048,113 @@ function pickLogo(cb) {
     img.src = URL.createObjectURL(f);
   };
   inp.click();
+}
+
+// ---------- business logo: choose a file, then crop & resize it before saving ----------
+function uploadLogo() {
+  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/png,image/jpeg,image/webp';
+  inp.onchange = () => {
+    const f = inp.files[0]; if (!f) return;
+    const r = new FileReader(); r.onload = () => cropLogo(r.result); r.onerror = () => alert('Could not read that image'); r.readAsDataURL(f);
+  };
+  inp.click();
+}
+const clampN = (v, a, b) => Math.min(b, Math.max(a, v));
+// bounding box of the visible part of a picture (ignores transparent and near-white pixels)
+function contentBox(img) {
+  const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+  const g = c.getContext('2d'); g.drawImage(img, 0, 0);
+  const { data, width: w, height: h } = g.getImageData(0, 0, c.width, c.height); let x0 = w, y0 = h, x1 = -1, y1 = -1;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const k = (y * w + x) * 4;
+    if (data[k + 3] > 16 && !(data[k] > 245 && data[k + 1] > 245 && data[k + 2] > 245)) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  }
+  return x1 < 0 ? null : { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+}
+// The window: drag a crop box over the logo, pick its size on the bill, see the bill header live, then save.
+function cropLogo(src) {
+  const s = db.settings, ASP = [['free', 'Free'], ['1', 'Square'], ['3', 'Wide 3:1'], ['4', 'Wide 4:1']];
+  const d = { asp: 'free', crop: null, out: '', h: logoH() };
+  const bg = document.createElement('div'); bg.className = 'dlg-bg';
+  bg.innerHTML = `<div class="card dlg" role="dialog" aria-modal="true" aria-label="Crop and resize logo">
+    <h2>Crop &amp; resize logo</h2>
+    <p class="muted" style="margin:0 0 10px;font-size:13px">Drag the white corners or edges to crop. Drag inside the box to move it.</p>
+    <div class="crop-tools"><div class="seg">${ASP.map(([v, t]) => `<button type="button" data-asp="${v}" class="${v === 'free' ? 'on' : ''}">${t}</button>`).join('')}</div>
+      <button class="btn sm" type="button" data-act="trim">Auto-trim empty border</button><button class="btn sm" type="button" data-act="reset">Reset crop</button></div>
+    <div class="cstage-wrap"><div class="cstage"><img alt="" draggable="false"><div class="cbox">${['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].map(h => `<i data-h="${h}" class="ch ${h}"></i>`).join('')}</div></div></div>
+    <p class="muted cinfo" style="font-size:12px;margin:6px 0 0;text-align:center"></p>
+    <div class="field" style="margin-top:12px"><label>Size on the bill: <b class="hv">${d.h} px</b> tall <span class="muted" style="font-weight:400">(standard is ${LOGO_DEF} px)</span></label>
+      <div style="display:flex;gap:10px;align-items:center"><span class="muted" style="font-size:12px">Small</span><input class="hs" type="range" min="${LOGO_MIN}" max="${LOGO_MAX}" step="2" value="${d.h}" style="flex:1;padding:0;border:0;background:none;min-height:0"><span class="muted" style="font-size:12px">Large</span></div></div>
+    <label style="margin-top:4px">How it will look on the bill</label>
+    <div class="dlg-paper"><div class="paper"><div class="hd"><img class="dimg" alt=""><div class="co"><b>${esc(s.name)}</b>${esc(s.address).split('\n').join('<br>')}${s.gst ? '<br>GSTIN: ' + esc(s.gst) : ''}</div></div><div class="ttl">TAX INVOICE</div></div></div>
+    <div class="actions" style="margin-top:14px"><button class="btn primary" type="button" data-act="save">Save logo</button><button class="btn" type="button" data-act="cancel">Cancel</button></div></div>`;
+  document.body.appendChild(bg);
+  const q = sel => bg.querySelector(sel), img = q('.cstage img'), box = q('.cbox'), paperBox = q('.dlg-paper');
+  const setPaper = () => paperBox.setAttribute('style', paperVars().replace(/--logo-h[^;]*;--logo-w[^;]*/, logoVars(d.h)));
+  const k = () => img.clientWidth / d.nw; // screen px per picture px
+  const place = () => {
+    const sc = k(), c = d.crop;
+    Object.assign(box.style, { left: c.x * sc + 'px', top: c.y * sc + 'px', width: c.w * sc + 'px', height: c.h * sc + 'px' });
+    q('.cinfo').textContent = `Cropped area: ${Math.round(c.w)} × ${Math.round(c.h)} px (picture is ${d.nw} × ${d.nh})`;
+  };
+  // the cropped logo as a PNG, at most 1000px wide and small enough to save
+  const makeOut = () => {
+    const c = d.crop; let maxW = 1000, url = '';
+    do {
+      const sc = Math.min(1, maxW / c.w), cv = document.createElement('canvas');
+      cv.width = Math.max(1, Math.round(c.w * sc)); cv.height = Math.max(1, Math.round(c.h * sc));
+      cv.getContext('2d').drawImage(img, c.x, c.y, c.w, c.h, 0, 0, cv.width, cv.height);
+      url = cv.toDataURL('image/png'); maxW = Math.round(maxW * 0.75);
+    } while (url.length > 1.9e6 && maxW > 120);
+    d.out = url; q('.dimg').src = url;
+  };
+  const setAsp = v => { d.asp = v; bg.querySelectorAll('[data-asp]').forEach(b => b.classList.toggle('on', b.dataset.asp === v)); };
+  const close = () => { bg.remove(); removeEventListener('resize', onResize); document.removeEventListener('keydown', onKey, true); };
+  const onResize = () => { if (d.crop) place(); };
+  const onKey = e => { if (e.key === 'Escape') close(); };
+  addEventListener('resize', onResize); document.addEventListener('keydown', onKey, true);
+  setPaper();
+  img.onload = () => { d.nw = img.naturalWidth; d.nh = img.naturalHeight; d.crop = { x: 0, y: 0, w: d.nw, h: d.nh }; place(); makeOut(); };
+  img.onerror = () => { close(); alert('Could not read that image'); };
+  img.src = src;
+
+  let drag = null;
+  box.onpointerdown = e => { e.preventDefault(); box.setPointerCapture(e.pointerId); drag = { h: e.target.dataset.h || 'move', x: e.clientX, y: e.clientY, c: { ...d.crop } }; };
+  box.onpointermove = e => {
+    if (!drag) return;
+    const sc = k(), dx = (e.clientX - drag.x) / sc, dy = (e.clientY - drag.y) / sc, o = drag.c, MIN = 20, hd = drag.h;
+    let { x, y, w, h } = o;
+    if (hd === 'move') { x = clampN(o.x + dx, 0, d.nw - o.w); y = clampN(o.y + dy, 0, d.nh - o.h); }
+    else {
+      if (hd.includes('w')) { x = clampN(o.x + dx, 0, o.x + o.w - MIN); w = o.x + o.w - x; }
+      if (hd.includes('e')) w = clampN(o.w + dx, MIN, d.nw - o.x);
+      if (hd.includes('n')) { y = clampN(o.y + dy, 0, o.y + o.h - MIN); h = o.y + o.h - y; }
+      if (hd.includes('s')) h = clampN(o.h + dy, MIN, d.nh - o.y);
+      if (d.asp !== 'free') { // keep the chosen shape, inside the picture
+        const r = +d.asp;
+        if (hd === 'n' || hd === 's') w = h * r; else h = w / r;
+        const roomW = hd.includes('w') ? o.x + o.w : d.nw - x, roomH = hd.includes('n') ? o.y + o.h : d.nh - y;
+        if (w > roomW) { w = roomW; h = w / r; } if (h > roomH) { h = roomH; w = h * r; }
+        if (hd.includes('w')) x = o.x + o.w - w; if (hd.includes('n')) y = o.y + o.h - h;
+      }
+    }
+    d.crop = { x, y, w, h }; place();
+  };
+  box.onpointerup = box.onpointercancel = () => { if (drag) { drag = null; makeOut(); } };
+  bg.querySelectorAll('[data-asp]').forEach(b => b.onclick = () => {
+    setAsp(b.dataset.asp); if (!d.nw) return;
+    if (d.asp !== 'free') { const r = +d.asp, w = Math.min(d.nw, d.nh * r), h = w / r; d.crop = { x: (d.nw - w) / 2, y: (d.nh - h) / 2, w, h }; }
+    place(); makeOut();
+  });
+  q('[data-act="trim"]').onclick = () => { if (!d.nw) return; const bb = contentBox(img); if (bb) { setAsp('free'); d.crop = bb; place(); makeOut(); } };
+  q('[data-act="reset"]').onclick = () => { if (!d.nw) return; setAsp('free'); d.crop = { x: 0, y: 0, w: d.nw, h: d.nh }; place(); makeOut(); };
+  q('.hs').oninput = e => { d.h = +e.target.value; q('.hv').textContent = d.h + ' px'; setPaper(); };
+  q('[data-act="cancel"]').onclick = close;
+  q('[data-act="save"]').onclick = async () => {
+    if (!d.out) return;
+    db.settings.logo = d.out; db.settings.logoH = d.h; close();
+    await save(); renderChrome(); settings();
+  };
 }
 
 // ---------- page chrome ----------
@@ -1193,8 +1318,8 @@ function settingsExtras() {
   return `<div class="card"><h2>Logo & colour</h2>
     <div class="row" style="align-items:center">
       <div style="flex:0 0 220px;min-width:0"><div class="logoprev" id="lp">${s.logo ? `<img src="${esc(s.logo)}" alt="">` : '<span class="muted">No logo yet. The app shows the default logo, and invoices print your company name</span>'}</div></div>
-      <div><button class="btn" id="upl">Upload logo</button> ${s.logo ? '<button class="btn danger" id="rml">Remove</button>' : ''}
-        <p class="muted" style="font-size:12px;margin:8px 0 0">PNG or JPG. A transparent PNG looks best on invoices.</p></div>
+      <div><button class="btn" id="upl">Upload logo</button> ${s.logo ? '<button class="btn" id="crl">Crop / resize logo</button> <button class="btn danger" id="rml">Remove</button>' : ''}
+        <p class="muted" style="font-size:12px;margin:8px 0 0">PNG or JPG. A transparent PNG looks best on invoices.<br>After choosing the file you can crop it and set its size on the bill${s.logo ? ` (now ${logoH()} px tall)` : ''}.</p></div>
       <div class="field" style="max-width:200px"><label>Brand colour (menu, buttons, invoice accents)</label><input type="color" id="clr" value="${esc(themeColor())}" style="height:42px;padding:3px"></div>
     </div></div>
   <div class="card"><h2>Account</h2>
@@ -1207,8 +1332,9 @@ function settingsExtras() {
     <div style="margin-top:8px"><button class="btn" id="dl">Download my data (backup)</button> <button class="btn danger" id="lo2">Sign out</button></div></div>`;
 }
 function settingsExtrasBind() {
-  document.getElementById('upl').onclick = () => pickLogo(async url => { db.settings.logo = url; await save(); renderChrome(); settings(); });
-  const rm = document.getElementById('rml'); if (rm) rm.onclick = async () => { db.settings.logo = ''; await save(); renderChrome(); settings(); };
+  document.getElementById('upl').onclick = uploadLogo;
+  const cr = document.getElementById('crl'); if (cr) cr.onclick = () => cropLogo(db.settings.logo);
+  const rm = document.getElementById('rml'); if (rm) rm.onclick = async () => { db.settings.logo = ''; delete db.settings.logoH; await save(); renderChrome(); settings(); };
   document.getElementById('clr').onchange = async e => { db.settings.themeColor = e.target.value; await save(); applyTheme(); };
   document.getElementById('lo2').onclick = logout;
   document.getElementById('dl').onclick = () => {
