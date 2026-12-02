@@ -1,6 +1,16 @@
 {
-  "rewrites": [{ "source": "/api/:path*", "destination": "/api/index?__p=:path*" }],
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "/api/index?__p=:path*"
+    }
+  ],
   "functions": {
-    "api/index.js": { "includeFiles": "default_vendor.json", "maxDuration": 15 }
-  }
+    "api/index.js": {
+      "maxDuration": 15
+    }
+  },
+  "regions": [
+    "bom1"
+  ]
 }

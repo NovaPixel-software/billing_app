@@ -65,6 +65,34 @@ const lineDates = () => !db || db.settings.lineDates !== false;
 // each invoice remembers whether its lines carry a date; older invoices follow the Settings default
 const invDates = inv => typeof inv.lineDates === 'boolean' ? inv.lineDates : lineDates();
 
+// ---------- skeleton loaders: placeholder shaped like the page, shown while its data loads ----------
+const SK_PAGES = ['dashboard', 'invoices', 'edit', 'view', 'customers', 'items', 'vendors'];
+function skeleton(page) {
+  const b = (w, h = 14, extra = '') => `<span class="sk" style="width:${w};height:${h}px${extra}"></span>`;
+  const lines = (n, w = ['92%', '78%', '85%', '64%']) => Array.from({ length: n }, (_, i) => b(w[i % w.length], 12, ';margin-top:10px')).join('');
+  const rows = (n, cols) => `<div class="sk-table">${Array.from({ length: n }, () => `<div class="sk-row">${cols.map(w => b(w, 14)).join('')}</div>`).join('')}</div>`;
+  const card = (inner, extra = '') => `<div class="card sk-card"${extra}>${inner}</div>`;
+  const title = w => `<div class="sk-h1">${b(w, 26)}</div>`;
+  const fields = n => `<div class="sk-fields">${Array.from({ length: n }, () => `<div>${b('40%', 10)}${b('100%', 38, ';margin-top:8px;border-radius:10px')}</div>`).join('')}</div>`;
+  const S = {
+    dashboard: () => `<div class="sk-head">${b('240px', 28)}${b('150px', 36, ';border-radius:99px')}</div>
+      <div class="grid kpis">${[1, 2, 3].map(() => card(b('45%', 12) + b('60%', 30, ';margin-top:12px') + b('70%', 11, ';margin-top:12px'))).join('')}</div>
+      <div class="g-chart">${card(b('30%', 16) + b('100%', 220, ';margin-top:16px;border-radius:12px'))}${card(b('50%', 16) + '<span class="sk sk-donut"></span>' + lines(3))}</div>
+      <div class="dcols"><div class="dcol">${card(b('35%', 16) + lines(6))}</div><div class="dcol">${card(b('40%', 16) + lines(6))}</div></div>`,
+    invoices: () => title('160px') + `<div class="sk-head">${b('100%', 40, ';max-width:420px;border-radius:10px')}${b('320px', 40, ';border-radius:11px')}</div>` + card(rows(10, ['22%', '16%', '30%', '14%', '10%'])),
+    view: () => `<div class="sk-head" style="justify-content:flex-start;gap:8px">${['120px', '80px', '70px', '120px', '90px'].map(w => b(w, 38, ';border-radius:99px')).join('')}</div>
+      <div class="paper sk-paper"><div class="sk-head">${b('190px', 56, ';border-radius:10px')}<div style="width:40%">${lines(4, ['100%', '80%', '90%', '70%'])}</div></div>
+      <div style="text-align:center;margin:18px 0">${b('160px', 20)}</div>${b('100%', 52, ';border-radius:6px')}
+      <div class="sk-two">${b('100%', 96, ';border-radius:6px')}${b('100%', 96, ';border-radius:6px')}</div>${rows(5, ['6%', '40%', '12%', '12%', '16%'])}
+      <div class="sk-two">${b('100%', 120, ';border-radius:6px')}${b('100%', 150, ';border-radius:6px')}</div></div>`,
+    edit: () => title('200px') + card(fields(9)) + `<div class="sk-two">${card(fields(3))}${card(fields(3))}</div>` + card(rows(4, ['12%', '34%', '10%', '10%', '12%', '12%'])),
+    customers: () => title('150px') + card(b('25%', 16) + fields(4)) + card(rows(6, ['24%', '24%', '22%', '14%', '8%'])),
+    items: () => title('110px') + card(b('20%', 16) + fields(5)) + card(rows(8, ['26%', '18%', '10%', '10%', '12%', '10%'])),
+    vendors: () => title('130px') + card(b('20%', 16) + fields(3)) + card(rows(3, ['20%', '10%', '16%', '8%', '10%', '10%', '16%'])),
+  };
+  return `<div class="sk-page" aria-busy="true" aria-label="Loading">${(S[page] || S.dashboard)()}</div>`;
+}
+
 // ---------- router ----------
 function route() {
   if (!me || !db) return; // not signed in yet: the login screen is showing
@@ -72,6 +100,8 @@ function route() {
   const [page, arg] = h.split('/');
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === '#/' + (page === 'menu' ? 'items' : page)));
   const views = { dashboard, invoices, new: () => editor(), edit: () => editor(arg), view: () => viewInvoice(arg), customers, items, menu: itemMenu, settings, vendors };
+  const key = views[page] ? page : 'dashboard';
+  if (SK_PAGES.includes(key)) $app.innerHTML = skeleton(key);
   Promise.resolve().then(() => (views[page] || dashboard)()).catch(e => { if (e && e.message !== 'auth') loadError(e); });
   window.scrollTo(0, 0);
 }
@@ -1507,6 +1537,9 @@ function settingsExtrasBind() {
 // ---------- boot ----------
 async function startApp() {
   if (wsId && me.role !== 'admin') setWs('');
+  document.body.classList.remove('authless');
+  if (!document.getElementById('top').innerHTML) document.getElementById('top').innerHTML = '<span class="sk" style="width:150px;height:34px;margin:4px 0"></span>';
+  $app.innerHTML = skeleton(((location.hash.replace(/^#\/?/, '') || 'dashboard').split('/')[0]));
   await load(); applyTheme(); renderChrome(); route();
 }
 async function boot() {
