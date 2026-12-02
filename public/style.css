@@ -663,3 +663,37 @@ body.measuring .paper.menu .mlist.two{grid-template-columns:1fr 1fr}
 .custT2 td textarea{min-height:138px;height:100%;resize:vertical}
 .custT2 td.n{padding-top:20px}.custT2 td.c-del{padding-top:15px}
 @media (max-width:760px){.custT2 td.c-who{flex-wrap:wrap}.custT2 td.c-who::before{flex-basis:100%}.custT2 td.c-who input{flex:1 1 100%}.custT2 td.c-who input+input{margin-top:0}.custT2 td textarea{min-height:76px}}
+
+/* ===== admin: vendor list with profile, activity, features ===== */
+.vhead{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+.vhead input{max-width:320px;margin-left:auto}
+.vendT2 td,.vendT2 th{vertical-align:top;padding-left:8px;padding-right:8px}
+.vendT2 td.n,.vendT2 th.n{white-space:nowrap}
+.vendT2 td:first-child{min-width:170px}
+.vendT2 .badge{white-space:nowrap}
+.vendT2 td.acts{display:table-cell;white-space:normal;text-align:left;width:212px;min-width:212px}
+.vendT2 td.acts .btn{display:inline-block;margin:0 4px 6px 0}
+.vsub{display:block;font-size:12px;color:var(--muted);font-weight:400;margin-top:2px;line-height:1.45}
+.when{font-size:12.5px;min-width:140px}.when small{display:block;color:var(--muted);font-size:11px;margin-top:2px}
+.tagi{display:inline-block;margin-top:5px;padding:1px 8px;border-radius:99px;font-size:11px;font-weight:700;background:#fff3d6;color:#8a5a00;white-space:nowrap}
+.chips{display:flex;flex-wrap:wrap;gap:4px;max-width:190px}
+.chip{font-size:11px;font-weight:600;padding:2px 8px;border-radius:99px;background:var(--tint);color:var(--brand-d);white-space:nowrap}
+.chip.off{background:#f1f1f4;color:#9a9aa6;text-decoration:line-through}
+.chip.soon{background:#f6f6f8;color:#b0b0ba;border:1px dashed #d6d6de}
+.feat{display:grid;grid-template-columns:1fr auto;gap:10px 16px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
+.feat small{display:block;color:var(--muted);font-size:12px;font-weight:400}
+.tgl{display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-weight:600;font-size:13px;margin:0;white-space:nowrap;position:relative}
+.tgl input{position:absolute;opacity:0;width:1px;height:1px}
+.tgl i{width:34px;height:20px;border-radius:99px;background:#cfd6e2;position:relative;transition:background .15s;flex:none}
+.tgl i::after{content:"";position:absolute;top:3px;left:3px;width:14px;height:14px;border-radius:50%;background:#fff;transition:left .15s}
+.tgl input:checked+i{background:var(--green)}.tgl input:checked+i::after{left:17px}
+.tgl input:focus-visible+i{outline:2px solid var(--brand);outline-offset:2px}
+.tgl.dis{opacity:.45;cursor:not-allowed}
+.mtable td.n,.mtable th.n{white-space:nowrap}
+@media (max-width:760px){.vendT2 td.acts{display:flex;flex-wrap:wrap;gap:6px;width:auto;min-width:0}.vendT2 td.acts .btn{margin:0}.vhead input{max-width:none;margin-left:0}}
+.when .tagi{display:table}
+
+/* invoices list: page buttons */
+.pager{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px;font-size:13.5px}
+.pager .pg{display:flex;align-items:center;gap:10px}
+.pager .btn[disabled]{opacity:.45;cursor:default}

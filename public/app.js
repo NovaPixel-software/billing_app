@@ -72,7 +72,7 @@ function route() {
   const [page, arg] = h.split('/');
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === '#/' + (page === 'menu' ? 'items' : page)));
   const views = { dashboard, invoices, new: () => editor(), edit: () => editor(arg), view: () => viewInvoice(arg), customers, items, menu: itemMenu, settings, vendors };
-  (views[page] || dashboard)();
+  Promise.resolve().then(() => (views[page] || dashboard)()).catch(e => { if (e && e.message !== 'auth') loadError(e); });
   window.scrollTo(0, 0);
 }
 window.addEventListener('hashchange', route);
@@ -105,27 +105,37 @@ function dashRange(r) {
   return mk(first(yy, mm - 1), last(yy, mm - 1), monthLabel(r), first(yy, mm - 2), last(yy, mm - 2), monthLabel(monthKeyOf(first(yy, mm - 2))));
 }
 
-function dashboard() {
-  const invs = db.invoices;
+async function dashboard() {
+  const here = location.hash, todayIso = isoD(new Date());
+  // totals come from the server (worked out by the database), one request per period
+  const ask = async range => {
+    const R = dashRange(range);
+    const p = new URLSearchParams({ from: R.from, to: R.to, today: todayIso });
+    if (R.pfrom) { p.set('pfrom', R.pfrom); p.set('pto', R.pto); }
+    if (dash.tab === 'matrix') p.set('matrix', '1');
+    const r = await api('GET', '/api/dashboard?' + p);
+    if (!r.ok) throw new Error(await r.text());
+    return { R, d: await r.json() };
+  };
+  let res;
+  try {
+    if (dash.range === null) {
+      res = await ask('month');
+      dash.range = res.d.months.some(m => m.month === monthKeyOf(new Date())) ? 'month' : 'all';
+      if (dash.range !== 'month') res = await ask(dash.range);
+    } else res = await ask(dash.range);
+  } catch (e) { if (e.message !== 'auth' && location.hash === here) loadError(e); return; }
+  if (location.hash !== here) return; // the user moved to another page while this was loading
+  const { R, d } = res;
+  const months = d.months.map(m => m.month).reverse(); // newest first
   const sum = (a, f) => a.reduce((s, i) => s + f(i), 0);
-  const tot = i => calc(i).rounded;
-  const months = [...new Set(invs.map(i => i.date.slice(0, 7)))].sort().reverse();
-  if (dash.range === null) dash.range = months.includes(monthKeyOf(new Date())) ? 'month' : 'all';
-  const R = dashRange(dash.range);
-  const within = (d, a, b) => d >= a && d <= b;
-  const cur = invs.filter(i => within(i.date, R.from, R.to));
-  const prev = R.pfrom ? invs.filter(i => within(i.date, R.pfrom, R.pto)) : null;
-  const todayIso = isoD(new Date());
+  const stOf = i => i.status === 'paid' ? 'paid' : i.dueDate < todayIso ? 'overdue' : 'unpaid';
 
   // ---- KPIs ----
-  const billed = sum(cur, tot), gst = sum(cur, i => calc(i).gst);
-  const prevBilled = prev ? sum(prev, tot) : null, prevGst = prev ? sum(prev, i => calc(i).gst) : null;
-  const paidIn = (a, b) => invs.filter(i => i.status === 'paid' && within(i.paidDate || i.date, a, b));
-  const recvList = paidIn(R.from, R.to), received = sum(recvList, tot);
-  const prevRecv = prev ? sum(paidIn(R.pfrom, R.pto), tot) : null;
-  const unpaidAll = invs.filter(i => i.status !== 'paid');
-  const outstanding = sum(unpaidAll, tot);
-  const overdueList = unpaidAll.filter(isOverdue), overdueAmt = sum(overdueList, tot);
+  const billed = d.cur.total, gst = d.cur.gst, curN = d.cur.n;
+  const prevBilled = d.prev ? d.prev.total : null;
+  const received = d.recv.total, recvN = d.recv.n, prevRecv = d.prevRecv ? d.prevRecv.total : null;
+  const outstanding = d.unpaid.total, unpaidN = d.unpaid.n, overdueN = d.unpaid.overdueN, overdueAmt = d.unpaid.overdue;
   const delta = (a, b, invert) => {
     if (b === null || b === undefined) return '<span class="muted">&nbsp;</span>';
     if (b === 0) return a > 0 ? '<span class="delta up">▲ new</span>' : '<span class="muted">no change</span>';
@@ -135,14 +145,14 @@ function dashboard() {
 
   // ---- trend chart (stacked: received vs pending) ----
   const small = window.innerWidth < 640;
-  const firstD = invs.length ? invs.reduce((m, i) => i.date < m ? i.date : m, invs[0].date) : todayIso;
+  const firstD = d.firstDate || todayIso;
   const spanM = (new Date().getFullYear() - +firstD.slice(0, 4)) * 12 + new Date().getMonth() - (+firstD.slice(5, 7) - 1) + 1;
   const nM = small ? 6 : Math.min(12, Math.max(6, spanM));
   const endD = (dash.range === 'all' || R.to >= todayIso) ? new Date() : new Date(+R.to.slice(0, 4), +R.to.slice(5, 7) - 1, 1);
   const keys = [];
   for (let k = nM - 1; k >= 0; k--) keys.push(monthKeyOf(new Date(endD.getFullYear(), endD.getMonth() - k, 1)));
-  const byM = Object.fromEntries(keys.map(k => [k, { paid: 0, unpaid: 0, n: 0 }]));
-  invs.forEach(i => { const k = i.date.slice(0, 7); if (byM[k]) { byM[k][i.status === 'paid' ? 'paid' : 'unpaid'] += tot(i); byM[k].n++; } });
+  const mIdx = Object.fromEntries(d.months.map(m => [m.month, m]));
+  const byM = Object.fromEntries(keys.map(k => [k, mIdx[k] ? { paid: mIdx[k].paid, unpaid: mIdx[k].total - mIdx[k].paid, n: mIdx[k].n } : { paid: 0, unpaid: 0, n: 0 }]));
   const W = small ? 360 : 720, L = small ? 40 : 46, B = 28, T = 20, RR = 6;
   const chart = (H = small ? 230 : 250) => {
   const maxV = Math.max(1, ...keys.map(k => byM[k].paid + byM[k].unpaid));
@@ -152,10 +162,10 @@ function dashboard() {
   let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Sales per month">`;
   for (let v = 0; v <= top + 1; v += step) svg += `<line x1="${L}" x2="${W - RR}" y1="${yy(v)}" y2="${yy(v)}" class="gl"/><text x="${L - 6}" y="${yy(v) + 4}" text-anchor="end" class="ax">${compact(v)}</text>`;
   keys.forEach((k, i) => {
-    const d = byM[k], x = L + i * bw + bw * 0.16, w = bw * 0.68, op = selected(k) ? 1 : 0.55, t = d.paid + d.unpaid;
-    svg += `<g opacity="${op}"><title>${monthLabel(k)}: billed ₹${money0(t)} (received ₹${money0(d.paid)}, pending ₹${money0(d.unpaid)}) · ${d.n} invoice(s)</title>`;
-    if (d.paid) svg += `<rect x="${x}" y="${yy(d.paid)}" width="${w}" height="${yy(0) - yy(d.paid)}" class="b-paid"/>`;
-    if (d.unpaid) svg += `<rect x="${x}" y="${yy(t)}" width="${w}" height="${yy(d.paid) - yy(t)}" class="b-unpaid"/>`;
+    const dm = byM[k], x = L + i * bw + bw * 0.16, w = bw * 0.68, op = selected(k) ? 1 : 0.55, t = dm.paid + dm.unpaid;
+    svg += `<g opacity="${op}"><title>${monthLabel(k)}: billed ₹${money0(t)} (received ₹${money0(dm.paid)}, pending ₹${money0(dm.unpaid)}) · ${dm.n} invoice(s)</title>`;
+    if (dm.paid) svg += `<rect x="${x}" y="${yy(dm.paid)}" width="${w}" height="${yy(0) - yy(dm.paid)}" class="b-paid"/>`;
+    if (dm.unpaid) svg += `<rect x="${x}" y="${yy(t)}" width="${w}" height="${yy(dm.paid) - yy(t)}" class="b-unpaid"/>`;
     if (!t) svg += `<rect x="${x}" y="${yy(0) - 2}" width="${w}" height="2" class="b-empty"/>`;
     else svg += `<text x="${x + w / 2}" y="${yy(t) - 5}" text-anchor="middle" class="vl">${compact(t)}</text>`;
     svg += `<text x="${x + w / 2}" y="${H - 9}" text-anchor="middle" class="ax">${MON[+k.slice(5) - 1]}</text></g>`;
@@ -165,7 +175,7 @@ function dashboard() {
 
   // ---- collection status donut ----
   const sp = { paid: 0, unpaid: 0, overdue: 0 }, sn = { paid: 0, unpaid: 0, overdue: 0 };
-  cur.forEach(i => { const s = statusOf(i); sp[s] += tot(i); sn[s]++; });
+  Object.entries(d.donut).forEach(([k, v]) => { if (k in sp) { sp[k] = v.total; sn[k] = v.n; } });
   const spTot = sp.paid + sp.unpaid + sp.overdue;
   let acc = 0;
   const seg = (v, c) => { const a = acc / spTot * 100, b = (acc + v) / spTot * 100; acc += v; return `${c} ${a}% ${b}%`; };
@@ -173,35 +183,26 @@ function dashboard() {
   const legend = (c, label, k) => `<div class="lg"><i style="background:${c}"></i><span>${label} <span class="muted">(${sn[k]})</span></span><b>₹${money0(sp[k])}</b></div>`;
 
   // ---- ranked lists ----
-  const itemMap = {}, custMap = {};
-  cur.forEach(i => {
-    custMap[i.billTo.name] = (custMap[i.billTo.name] || 0) + tot(i);
-    i.lines.forEach(l => { const s = itemMap[l.item] || (itemMap[l.item] = { qty: 0, amt: 0 }); s.qty += +l.count || 0; s.amt += (+l.count || 0) * (+l.cost || 0); });
-  });
-  const itemRows = Object.entries(itemMap).sort((a, b) => b[1].amt - a[1].amt), itemTotal = sum(itemRows, r => r[1].amt) || 1;
-  const custRows = Object.entries(custMap).sort((a, b) => b[1] - a[1]), custTotal = sum(custRows, r => r[1]) || 1;
+  const itemRows = d.items.map(x => [x.item, { qty: x.qty, amt: x.amt }]), itemTotal = sum(itemRows, r => r[1].amt) || 1;
+  const custRows = d.customers.map(x => [x.name, x.total]), custTotal = sum(custRows, r => r[1]) || 1;
   const rk = (rows, max, sub, val) => rows.length ? rows.map(([n, v], i) =>
     `<div class="rk"><div class="top"><span class="nm" title="${esc(n)}"><em>${i + 1}</em>${esc(n)}</span><b>₹${money0(val(v))}</b></div><div class="tr"><i style="width:${val(v) / max * 100}%"></i></div><div class="sub">${sub(v)}</div></div>`).join('') : '<p class="muted">No sales in this period</p>';
 
   // ---- needs attention + recent ----
-  const attn = unpaidAll.slice().sort((a, b) => dueOf(a).localeCompare(dueOf(b))).slice(0, 6);
+  const attn = d.attention;
   const attnHtml = attn.length ? attn.map(i => {
-    const dd = daysBetween(todayIso, dueOf(i));
+    const dd = daysBetween(todayIso, i.dueDate);
     const when = dd < 0 ? `<span class="red">${-dd} day${dd === -1 ? '' : 's'} overdue</span>` : dd === 0 ? '<span class="amber">due today</span>' : `<span class="muted">due in ${dd} day${dd === 1 ? '' : 's'}</span>`;
-    return `<div class="li"><a href="#/view/${i.id}" class="who"><b>${esc(i.no)}</b> · ${esc(i.billTo.name)}<small>${when}</small></a><b class="amt">₹${money0(tot(i))}</b><button class="btn sm" data-paid="${i.id}">Mark paid</button></div>`;
-  }).join('') + (unpaidAll.length > 6 ? `<a class="more" href="#/invoices">View all ${unpaidAll.length} unpaid →</a>` : '') : '<p class="muted" style="margin:6px 0 0">🎉 Nothing pending. All invoices are paid.</p>';
-  const recent = invs.slice().sort((a, b) => b.date.localeCompare(a.date) || b.no.localeCompare(a.no)).slice(0, 6);
-  const recentHtml = recent.length ? recent.map(i => `<a class="li" href="#/view/${i.id}"><span class="who"><b>${esc(i.no)}</b> · ${esc(i.billTo.name)}<small class="muted">${fmtDate(i.date)}</small></span><b class="amt">₹${money0(tot(i))}</b><span class="badge ${statusOf(i)}">${statusOf(i)}</span></a>`).join('') + '<a class="more" href="#/invoices">All invoices →</a>' : '<p class="muted">No invoices yet</p>';
+    return `<div class="li"><a href="#/view/${i.id}" class="who"><b>${esc(i.no)}</b> · ${esc(i.customer)}<small>${when}</small></a><b class="amt">₹${money0(i.total)}</b><button class="btn sm" data-paid="${i.id}">Mark paid</button></div>`;
+  }).join('') + (unpaidN > 6 ? `<a class="more" href="#/invoices">View all ${unpaidN} unpaid →</a>` : '') : '<p class="muted" style="margin:6px 0 0">🎉 Nothing pending. All invoices are paid.</p>';
+  const recentHtml = d.recent.length ? d.recent.map(i => `<a class="li" href="#/view/${i.id}"><span class="who"><b>${esc(i.no)}</b> · ${esc(i.customer)}<small class="muted">${fmtDate(i.date)}</small></span><b class="amt">₹${money0(i.total)}</b><span class="badge ${stOf(i)}">${stOf(i)}</span></a>`).join('') + '<a class="more" href="#/invoices">All invoices →</a>' : '<p class="muted">No invoices yet</p>';
 
   // ---- reports (tabs) ----
   let report = '';
   const LIMIT = 10, cut = rows => dash.all ? rows : rows.slice(0, LIMIT);
   const moreBtn = n => n > LIMIT ? `<button class="more link" id="allrows">${dash.all ? 'Show top ' + LIMIT + ' only' : 'Show all ' + n + ' items'}</button>` : '';
   if (dash.tab === 'monthly') {
-    const mrows = [...months].reverse().map(k => {
-      const a = invs.filter(i => i.date.startsWith(k)); let q = 0; a.forEach(i => i.lines.forEach(l => q += +l.count || 0));
-      return { k, n: a.length, q, sub: sum(a, i => calc(i).sub), gst: sum(a, i => calc(i).gst), total: sum(a, tot), paid: sum(a.filter(i => i.status === 'paid'), tot) };
-    });
+    const mrows = d.months.map(m => ({ k: m.month, n: m.n, q: m.qty, sub: m.sub, gst: m.gst, total: m.total, paid: m.paid }));
     const T2 = mrows.reduce((x, m) => ({ n: x.n + m.n, q: x.q + m.q, sub: x.sub + m.sub, gst: x.gst + m.gst, total: x.total + m.total, paid: x.paid + m.paid }), { n: 0, q: 0, sub: 0, gst: 0, total: 0, paid: 0 });
     report = mrows.length ? `<div class="scroll"><table class="mon"><thead><tr><th>Month</th><th class="n">Invoices</th><th class="n">Qty</th><th class="n">Sales (before GST)</th><th class="n">GST</th><th class="n">Total billed</th><th class="n">Received</th><th class="n">Pending</th></tr></thead><tbody>
       ${mrows.slice().reverse().map(m => `<tr><td><b>${monthLabel(m.k)}</b></td><td class="n">${m.n}</td><td class="n">${money0(m.q)}</td><td class="n">₹${money(m.sub)}</td><td class="n">₹${money(m.gst)}</td><td class="n"><b>₹${money0(m.total)}</b></td><td class="n" style="color:var(--green)">₹${money0(m.paid)}</td><td class="n">₹${money0(m.total - m.paid)}</td></tr>`).join('')}
@@ -212,7 +213,7 @@ function dashboard() {
       <tr class="tf"><td></td><td>Total</td><td class="n">${money0(sum(itemRows, r => r[1].qty))}</td><td></td><td class="n">₹${money0(itemTotal)}</td><td></td></tr></tbody></table></div>${moreBtn(itemRows.length)}` : '<p class="muted">No sales in this period</p>';
   } else {
     const allM = [...months].reverse(), matrix = {};
-    invs.forEach(i => i.lines.forEach(l => { const m = i.date.slice(0, 7), r = matrix[l.item] || (matrix[l.item] = {}); r[m] = (r[m] || 0) + (dash.mode === 'qty' ? (+l.count || 0) : (+l.count || 0) * (+l.cost || 0)); }));
+    (d.matrix || []).forEach(x => { const r = matrix[x.item] || (matrix[x.item] = {}); r[x.month] = (r[x.month] || 0) + (dash.mode === 'qty' ? x.qty : x.amt); });
     const mr = Object.entries(matrix).map(([n, r]) => [n, r, Object.values(r).reduce((a, b) => a + b, 0)]).sort((a, b) => b[2] - a[2]);
     report = mr.length ? `<div class="seg" style="margin:0 0 10px"><button class="${dash.mode === 'qty' ? '' : 'on'}" data-mode="amt">Sales ₹</button><button class="${dash.mode === 'qty' ? 'on' : ''}" data-mode="qty">Quantity</button></div><div class="scroll"><table><thead><tr><th>Item</th>${allM.map(k => `<th class="n">${monthLabel(k)}</th>`).join('')}<th class="n">Total</th></tr></thead><tbody>
       ${cut(mr).map(([n, r, t]) => `<tr><td>${esc(n)}</td>${allM.map(k => `<td class="n">${r[k] ? money0(r[k]) : '<span class="muted">–</span>'}</td>`).join('')}<td class="n"><b>${money0(t)}</b></td></tr>`).join('')}</tbody></table></div>${moreBtn(mr.length)}` : '<p class="muted">No data</p>';
@@ -225,9 +226,9 @@ function dashboard() {
   <div class="dash-head"><div><h1 style="margin:0">${greet} 👋</h1><div class="muted">${esc(db.settings.name)} · showing <b>${esc(R.label)}</b></div></div>
     <button class="sel period" id="period" type="button"><span><i class="cal"></i>${esc((chips.find(c => c[0] === dash.range) || [0, monthLabel(dash.range)])[1])}</span></button></div>
   <div class="grid kpis">
-    <div class="card kpi"><div class="l">Total sales</div><div class="v">₹${money0(billed)}</div><div class="d">${delta(billed, prevBilled)}</div><div class="s">${cur.length} invoice${cur.length === 1 ? '' : 's'} · incl. GST ₹${money0(gst)}</div></div>
-    <div class="card kpi"><div class="l">Received</div><div class="v" style="color:var(--green)">₹${money0(received)}</div><div class="d">${delta(received, prevRecv)}</div><div class="s">${recvList.length} payment${recvList.length === 1 ? '' : 's'} in this period</div></div>
-    <div class="card kpi ${overdueList.length ? 'warn' : ''}"><div class="l">Outstanding (all time)</div><div class="v" style="color:${overdueList.length ? 'var(--red)' : 'inherit'}">₹${money0(outstanding)}</div><div class="d">${overdueList.length ? `<span class="delta down">${overdueList.length} overdue · ₹${money0(overdueAmt)}</span>` : '<span class="delta up">Nothing overdue</span>'}</div><div class="s">${unpaidAll.length} unpaid invoice${unpaidAll.length === 1 ? '' : 's'}</div></div>
+    <div class="card kpi"><div class="l">Total sales</div><div class="v">₹${money0(billed)}</div><div class="d">${delta(billed, prevBilled)}</div><div class="s">${curN} invoice${curN === 1 ? '' : 's'} · incl. GST ₹${money0(gst)}</div></div>
+    <div class="card kpi"><div class="l">Received</div><div class="v" style="color:var(--green)">₹${money0(received)}</div><div class="d">${delta(received, prevRecv)}</div><div class="s">${recvN} payment${recvN === 1 ? '' : 's'} in this period</div></div>
+    <div class="card kpi ${overdueN ? 'warn' : ''}"><div class="l">Outstanding (all time)</div><div class="v" style="color:${overdueN ? 'var(--red)' : 'inherit'}">₹${money0(outstanding)}</div><div class="d">${overdueN ? `<span class="delta down">${overdueN} overdue · ₹${money0(overdueAmt)}</span>` : '<span class="delta up">Nothing overdue</span>'}</div><div class="s">${unpaidN} unpaid invoice${unpaidN === 1 ? '' : 's'}</div></div>
   </div>
   <div class="g-chart">
     <div class="card"><div class="hd2"><h2>Sales trend</h2><div class="key"><span><i class="k-paid"></i>Received</span><span><i class="k-unpaid"></i>Pending</span></div></div><div class="trend" id="trend">${chart()}</div></div>
@@ -281,9 +282,12 @@ function dashboard() {
   }
   document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { dash.mode = b.dataset.mode; dashboard(); });
   document.querySelectorAll('[data-paid]').forEach(b => b.onclick = async () => {
-    const inv = db.invoices.find(i => i.id === b.dataset.paid); inv.status = 'paid'; inv.paidDate = todayIso; b.disabled = true; await save(); dashboard();
+    b.disabled = true;
+    const r = await api('POST', '/api/invoices/' + encodeURIComponent(b.dataset.paid) + '/status', { status: 'paid', paidDate: todayIso });
+    if (!r.ok) { b.disabled = false; return alert('Could not mark as paid: ' + await r.text()); }
+    dashboard();
   });
-  if (!invs.length) $app.insertAdjacentHTML('afterbegin', `<div class="card" style="border-left:6px solid var(--brand-d)"><h2>Welcome 👋</h2><p style="margin:0 0 10px">Get started in 3 steps:</p><ol style="margin:0 0 12px;padding-left:20px"><li>Fill your company details, logo and bank info in <a href="#/settings"><b>Settings</b></a></li><li>Add what you sell in <a href="#/items"><b>Items</b></a></li><li>Create your first bill with <a href="#/new"><b>+ New invoice</b></a></li></ol></div>`);
+  if (!d.months.length) $app.insertAdjacentHTML('afterbegin', `<div class="card" style="border-left:6px solid var(--brand-d)"><h2>Welcome 👋</h2><p style="margin:0 0 10px">Get started in 3 steps:</p><ol style="margin:0 0 12px;padding-left:20px"><li>Fill your company details, logo and bank info in <a href="#/settings"><b>Settings</b></a></li><li>Add what you sell in <a href="#/items"><b>Items</b></a></li><li>Create your first bill with <a href="#/new"><b>+ New invoice</b></a></li></ol></div>`);
 }
 
 // ---------- generic dropdown menu ----------
@@ -340,24 +344,51 @@ function openMenu(anchor, items, cur, onPick, opts = {}) {
 addEventListener('hashchange', closeMenu);
 
 // ---------- invoice list ----------
-function invoices() {
-  let q = '', st = 'all';
-  const draw = () => {
-    const rows = db.invoices.filter(i => (st === 'all' || statusOf(i) === st) &&
-      (i.no + ' ' + i.billTo.name + ' ' + (i.quoteNo || '') + ' ' + (i.poNo || '')).toLowerCase().includes(q.toLowerCase())).sort((a, b) => b.date.localeCompare(a.date) || b.no.localeCompare(a.no));
-    document.getElementById('rows').innerHTML = rows.map(i => `<tr class="click" onclick="location.hash='#/view/${i.id}'"><td>${esc(i.no)}<small class="dt">${fmtDate(i.date)}</small></td><td style="white-space:nowrap">${fmtDate(i.date)}</td><td>${esc(i.billTo.name)}</td><td class="n">₹${money0(calc(i).rounded)}</td><td><span class="badge ${statusOf(i)}">${statusOf(i)}</span></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No invoices</td></tr>';
+async function invoices() {
+  const here = location.hash, PAGE = 25;
+  let q = '', st = 'all', page = 1, seq = 0, timer = null;
+  $app.innerHTML = `<h1>Invoices</h1><div class="toolbar"><input id="q" placeholder="Search invoice no., customer, quote or PO no." autocomplete="off">
+    <div class="seg" id="st">${[['all', 'All'], ['unpaid', 'Unpaid'], ['overdue', 'Overdue'], ['paid', 'Paid']].map(([k, l]) => `<button class="${k === 'all' ? 'on' : ''}" data-st="${k}">${l}<em data-cnt="${k}">…</em></button>`).join('')}</div></div>
+    <div class="card"><table class="inv"><tr><th>Invoice</th><th>Date</th><th>Customer</th><th class="n">Total</th><th>Status</th></tr><tbody id="rows"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody></table>
+    <div class="pager" id="pager"></div></div>`;
+  const draw = async () => {
+    const mine = ++seq, now = today();
+    let d;
+    try {
+      const r = await api('GET', '/api/invoices?' + new URLSearchParams({ page, size: PAGE, st, q, today: now }));
+      if (!r.ok) throw new Error(await r.text());
+      d = await r.json();
+    } catch (e) {
+      if (e.message !== 'auth' && mine === seq && location.hash === here) document.getElementById('rows').innerHTML = `<tr><td colspan="5" class="err">Could not load invoices: ${esc(e.message)}</td></tr>`;
+      return;
+    }
+    if (mine !== seq || location.hash !== here) return; // a newer search / page, or another screen
+    const pages = Math.max(1, Math.ceil(d.total / PAGE));
+    if (page > pages) { page = pages; return draw(); }
+    const stOf = i => i.status === 'paid' ? 'paid' : i.dueDate < now ? 'overdue' : 'unpaid';
+    document.getElementById('rows').innerHTML = d.rows.map(i => `<tr class="click" onclick="location.hash='#/view/${encodeURIComponent(i.id)}'"><td>${esc(i.no)}<small class="dt">${fmtDate(i.date)}</small></td><td style="white-space:nowrap">${fmtDate(i.date)}</td><td>${esc(i.customer)}</td><td class="n">₹${money0(i.total)}</td><td><span class="badge ${stOf(i)}">${stOf(i)}</span></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No invoices</td></tr>';
+    document.querySelectorAll('[data-cnt]').forEach(e => { e.textContent = d.counts[e.dataset.cnt]; });
+    const from = (page - 1) * PAGE + 1, to = Math.min(d.total, page * PAGE);
+    document.getElementById('pager').innerHTML = d.total > PAGE ? `<span class="muted">${from}–${to} of ${d.total}</span><span class="pg"><button class="btn sm" data-pg="-1" ${page <= 1 ? 'disabled' : ''}>← Previous</button><span>Page ${page} of ${pages}</span><button class="btn sm" data-pg="1" ${page >= pages ? 'disabled' : ''}>Next →</button></span>`
+      : (d.total ? `<span class="muted">${d.total} invoice${d.total === 1 ? '' : 's'}</span>` : '');
+    document.querySelectorAll('[data-pg]').forEach(b => b.onclick = () => { page += +b.dataset.pg; draw(); window.scrollTo(0, 0); });
   };
-  $app.innerHTML = `<h1>Invoices</h1><div class="toolbar"><input id="q" placeholder="Search invoice no., customer, quote or PO no.">
-    <div class="seg" id="st">${[['all', 'All'], ['unpaid', 'Unpaid'], ['overdue', 'Overdue'], ['paid', 'Paid']].map(([k, l]) => `<button class="${k === 'all' ? 'on' : ''}" data-st="${k}">${l}<em>${k === 'all' ? db.invoices.length : db.invoices.filter(i => statusOf(i) === k).length}</em></button>`).join('')}</div></div>
-    <div class="card"><table class="inv"><tr><th>Invoice</th><th>Date</th><th>Customer</th><th class="n">Total</th><th>Status</th></tr><tbody id="rows"></tbody></table></div>`;
-  document.getElementById('q').oninput = e => { q = e.target.value; draw(); };
-  document.querySelectorAll('#st [data-st]').forEach(b => b.onclick = () => { st = b.dataset.st; document.querySelectorAll('#st button').forEach(x => x.classList.toggle('on', x === b)); draw(); });
+  document.getElementById('q').oninput = e => { q = e.target.value.trim(); page = 1; clearTimeout(timer); timer = setTimeout(draw, 250); };
+  document.querySelectorAll('#st [data-st]').forEach(b => b.onclick = () => { st = b.dataset.st; page = 1; document.querySelectorAll('#st button').forEach(x => x.classList.toggle('on', x === b)); draw(); });
   draw();
 }
 
 // ---------- invoice editor ----------
-function editor(id) {
-  const existing = id && db.invoices.find(i => i.id === id);
+async function editor(id) {
+  const here = location.hash;
+  let existing = null;
+  if (id) {
+    const r = await api('GET', '/api/invoices/' + encodeURIComponent(id));
+    if (r.status === 404) { location.hash = '#/invoices'; return; }
+    if (!r.ok) throw new Error(await r.text());
+    existing = await r.json();
+    if (location.hash !== here) return;
+  }
   const s = db.settings;
   const blank = { name: '', address: '', gst: '' };
   const newLine = d => ({ date: d || today(), item: '', hsn: '', count: 1, unit: '', cost: 0, disc: '', gst: '' });
@@ -395,9 +426,9 @@ function editor(id) {
       <div class="field"><label>Customer (autofill)</label><button class="sel" id="cust" type="button"><span>${esc((db.customers.find(c => c.id === inv.customerId) || {}).name || 'Select customer')}</span></button></div>
       <div class="field"><label>GST % (${G ? 'default for items' : 'total'})</label><input id="gstRate" type="number" step="0.01" min="0" value="${inv.gstRate}" placeholder="0"></div>
       <div class="field"><label>Tax type</label><button type="button" class="sel" id="taxType"><span></span></button></div>
-      <div class="field"><label>Quote No. <span class="muted" style="font-weight:400">(optional)</span></label><input id="quoteNo" value="${esc(inv.quoteNo || '')}" placeholder="Enter quote no."></div>
+      ${feat('quotepo') ? `<div class="field"><label>Quote No. <span class="muted" style="font-weight:400">(optional)</span></label><input id="quoteNo" value="${esc(inv.quoteNo || '')}" placeholder="Enter quote no."></div>
       <div class="field"><label>PO No. <span class="muted" style="font-weight:400">(optional)</span></label><input id="poNo" value="${esc(inv.poNo || '')}" placeholder="Customer's purchase order no."></div>
-      <div class="field"><label>PO date <span class="muted" style="font-weight:400">(optional)</span></label><input id="poDate" type="date" value="${esc(inv.poDate || '')}"></div></div></div>
+      <div class="field"><label>PO date <span class="muted" style="font-weight:400">(optional)</span></label><input id="poDate" type="date" value="${esc(inv.poDate || '')}"></div>` : ''}</div></div>
     <div class="row" style="align-items:stretch">${party('billTo', 'Bill To')}${sameShip ? '' : party('shipTo', 'Ship To')}</div>
     <div class="opts"><label><input type="checkbox" id="same" ${sameShip ? 'checked' : ''}> Ship To same as Bill To</label>
       <label><input type="checkbox" id="lnd" ${LD ? 'checked' : ''}> Show date on each item</label></div>
@@ -441,7 +472,7 @@ function editor(id) {
   const bind = () => {
     const $ = s => document.getElementById(s);
     $('no').oninput = e => inv.no = e.target.value;
-    ['quoteNo', 'poNo', 'poDate'].forEach(k => $(k).oninput = e => { inv[k] = e.target.value; });
+    ['quoteNo', 'poNo', 'poDate'].forEach(k => { const el = $(k); if (el) el.oninput = e => { inv[k] = e.target.value; }; });
     // moving the invoice date keeps the same number of days to the due date
     $('date').oninput = e => { const gap = daysBetween(inv.date, inv.dueDate); inv.date = e.target.value; if (inv.date) { inv.dueDate = addDays(inv.date, isNaN(gap) ? dueDays() : gap); $('due').value = inv.dueDate; } $('duehint').textContent = '· ' + dueHint(); };
     $('due').oninput = e => { inv.dueDate = e.target.value; $('duehint').textContent = inv.dueDate ? '· ' + dueHint() : ''; };
@@ -528,7 +559,6 @@ function editor(id) {
         l.hsn = String(l.hsn || '').trim(); if (!l.hsn) delete l.hsn;
         l.unit = String(l.unit || '').trim(); if (!l.unit) delete l.unit;
       });
-      if (db.invoices.some(i => i.no === inv.no && i.id !== inv.id)) return alert('Invoice number already exists');
       // remember new customers / items / rates
       let c = db.customers.find(x => x.name.toLowerCase() === inv.billTo.name.trim().toLowerCase());
       ['phone', 'email'].forEach(f => { inv.billTo[f] = String(inv.billTo[f] || '').trim(); if (!inv.billTo[f]) delete inv.billTo[f]; });
@@ -539,10 +569,14 @@ function editor(id) {
       if (sameShip) inv.shipTo = { ...inv.billTo };
       inv.customerId = c.id;
       inv.lines.forEach(l => { const it = db.items.find(x => x.name === l.item); if (!it) db.items.push({ id: uid('i'), name: l.item, details: '', hsn: l.hsn || '', unit: l.unit || '', rate: l.cost, gst: hasOwnGst(l) ? l.gst : '' }); });
-      if (existing) db.invoices[db.invoices.findIndex(i => i.id === inv.id)] = inv; else db.invoices.push(inv);
-      const m = inv.no.startsWith(db.settings.prefix) && /^\d+$/.test(inv.no.slice(db.settings.prefix.length)) ? +inv.no.slice(db.settings.prefix.length) : 0;
-      if (m >= db.settings.nextNo) db.settings.nextNo = m + 1;
-      await save(); location.hash = '#/view/' + inv.id;
+      // the bill, plus any new customer / item typed on it, is saved in one request; the server checks the number is not used yet
+      const sb = $('save'); sb.disabled = true; sb.textContent = 'Saving…';
+      try {
+        const r = await api('PUT', '/api/invoices/' + encodeURIComponent(inv.id), { invoice: inv, customers: db.customers, items: db.items });
+        if (!r.ok) { alert(await r.text()); return; }
+        db.settings.nextNo = (await r.json()).nextNo;
+        location.hash = '#/view/' + encodeURIComponent(inv.id);
+      } finally { sb.disabled = false; sb.textContent = 'Save invoice'; }
     };
   };
   draw();
@@ -617,70 +651,9 @@ async function downloadPdf(btn, name) {
   finally { btn.disabled = false; btn.textContent = label; }
 }
 
-// ---------- Email: share the bill PDF to a mail app (Gmail / Outlook / WhatsApp…); else download + mail draft ----------
-const phoneOk = p => { const d = String(p || '').replace(/[s()+-]/g, ''); return /^d{6,15}$/.test(d) && /^[ds()+-]+$/.test(String(p).trim()); };
+// ---------- simple checks for customer phone / email ----------
+const phoneOk = p => { const t = String(p || '').trim(), d = t.replace(/[\s()+-]/g, ''); return /^[\d\s()+-]+$/.test(t) && /^\d{6,15}$/.test(d); };
 const emailOk = e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(e || '').trim());
-function mailText(inv) {
-  const s = db.settings, c = calc(inv), first = (inv.billTo.name || '').trim();
-  const subject = `Invoice ${inv.no} from ${s.name}`;
-  const body = `Dear ${first || 'Sir/Madam'},\n\nPlease find attached invoice ${inv.no} dated ${fmtDate(inv.date)} for ₹${money0(c.rounded)}`
-    + `${inv.status === 'paid' ? ' (paid, thank you).' : `, due by ${fmtDate(dueOf(inv))}.`}`
-    + `${inv.poNo ? `\nYour PO No.: ${inv.poNo}` : ''}\n\nThank you for your business.\n\nRegards,\n${s.name}${s.phone ? '\nPh: ' + s.phone : ''}`;
-  return { subject, body };
-}
-async function emailInvoice(btn, name, inv) {
-  if (btn.disabled) return;
-  const { subject, body } = mailText(inv);
-  const label = btn.textContent; btn.disabled = true; btn.textContent = 'Preparing…';
-  let made;
-  try { made = await makePdf(name); }
-  catch (e) { console.error('pdf', e); alert('Could not make the PDF. Use Print and choose "Save as PDF" instead.'); return; }
-  finally { btn.disabled = false; btn.textContent = label; }
-  const pdfFile = new File([made.pdf.output('blob')], made.file, { type: 'application/pdf' });
-  const canShare = !!(navigator.canShare && navigator.share && navigator.canShare({ files: [pdfFile] }));
-  const to = (inv.billTo.email || '').trim();
-  const mailto = `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-  // web mail "new message" pages, filled in with To / Subject / message (a website cannot attach the file, so the PDF is downloaded alongside)
-  const gmail = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(to)}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-  const outlook = `https://outlook.office.com/mail/deeplink/compose?to=${encodeURIComponent(to)}&subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-  const phone = matchMedia('(pointer:coarse)').matches;
-  // making the PDF takes a moment, so the share window is opened from a second click (browsers require a fresh click)
-  const bg = document.createElement('div'); bg.className = 'dlg-bg';
-  bg.innerHTML = `<div class="card dlg" role="dialog" aria-modal="true" aria-label="Share invoice" style="width:min(560px,100%)">
-    <h2>Share invoice ${esc(inv.no)}</h2>
-    <p style="margin:0 0 6px">📎 <b>${esc(made.file)}</b> is ready.</p>
-    <p class="muted" style="margin:0 0 12px;font-size:13px">To: <b>${to ? esc(to) : 'no email saved for this customer'}</b>${to ? '' : ' (add it on the Customers page or in Bill To)'}</p>
-    <div class="actions" style="margin-top:4px;flex-wrap:wrap">
-      <button class="btn primary" type="button" data-act="gmail">Gmail</button>
-      <button class="btn" type="button" data-act="outlook">Outlook (web)</button>
-      ${canShare ? `<button class="btn" type="button" data-act="share">${phone ? 'Share (WhatsApp, apps…)' : 'Share (Mail app, WhatsApp…)'}</button>` : ''}
-      <button class="btn" type="button" data-act="draft">Other mail app</button>
-      <button class="btn" type="button" data-act="close">Close</button></div>
-    <p class="muted" style="margin:10px 0 0;font-size:12.5px"><b>Gmail / Outlook:</b> the PDF is saved and a new mail opens with To, Subject and message filled in. Drag the PDF from your downloads into the mail to attach it.${canShare ? `<br><b>Share:</b> opens ${phone ? 'your phone\'s share list (Gmail, WhatsApp…)' : 'the Windows share list (apps installed on this PC)'} with the PDF already attached.` : ''}</p>
-    <p class="err" data-msg style="margin:8px 0 0"></p></div>`;
-  document.body.appendChild(bg);
-  const close = () => { bg.remove(); document.removeEventListener('keydown', onKey, true); };
-  const onKey = e => { if (e.key === 'Escape') close(); };
-  document.addEventListener('keydown', onKey, true);
-  bg.querySelector('[data-act="close"]').onclick = close;
-  bg.querySelector('[data-act="draft"]').onclick = () => { made.pdf.save(made.file); setTimeout(() => { location.href = mailto; }, 400); close(); };
-  // open the web mail tab first (still inside the click, so it is not blocked as a pop-up), then save the PDF
-  const webmail = url => () => {
-    const w = window.open(url, '_blank');
-    if (w) { try { w.opener = null; } catch { } } // the mail tab cannot reach back into NovaBill
-    made.pdf.save(made.file);
-    if (!w) bg.querySelector('[data-msg]').innerHTML = `Your browser blocked the new tab. <a href="${esc(url)}" target="_blank" rel="noopener">Open the mail here</a>.`;
-    else close();
-  };
-  bg.querySelector('[data-act="gmail"]').onclick = webmail(gmail);
-  bg.querySelector('[data-act="outlook"]').onclick = webmail(outlook);
-  const sh = bg.querySelector('[data-act="share"]');
-  if (sh) sh.onclick = async () => {
-    if (to && navigator.clipboard) { try { await navigator.clipboard.writeText(to); } catch { } }
-    try { await navigator.share({ files: [pdfFile], title: subject, text: body }); close(); }
-    catch (e) { if (e && e.name === 'AbortError') return; console.error('share', e); bg.querySelector('[data-msg]').textContent = 'Sharing did not work here. Use Download ▾ → PDF and attach it to your mail.'; }
-  };
-}
 
 // ---------- Word / Excel download of one invoice ----------
 const libs = {};
@@ -819,9 +792,13 @@ async function downloadWord(btn, name, inv) {
   finally { btn.disabled = false; btn.textContent = label; }
 }
 
-function viewInvoice(id) {
-  const inv = db.invoices.find(i => i.id === id);
-  if (!inv) { location.hash = '#/invoices'; return; }
+async function viewInvoice(id) {
+  const here = location.hash;
+  const r = await api('GET', '/api/invoices/' + encodeURIComponent(id));
+  if (r.status === 404) { location.hash = '#/invoices'; return; }
+  if (!r.ok) throw new Error(await r.text());
+  const inv = await r.json();
+  if (location.hash !== here) return;
   const s = db.settings, c = calc(inv), n = inv.lines.length;
   const meta = metaRows(inv);
   // optional columns are printed only when this invoice actually uses them
@@ -834,7 +811,6 @@ function viewInvoice(id) {
   $app.innerHTML = `
   <div class="actions no-print">
     <button class="btn primary" id="dl" aria-haspopup="true">Download ▾</button>
-    <button class="btn" id="mail" title="Share this bill as a PDF (Gmail, Outlook, WhatsApp…)">Share</button>
     <button class="btn" id="print">Print</button>
     <a class="btn" href="#/edit/${inv.id}">Edit</a>
     <button class="btn" id="pay">${inv.status === 'paid' ? 'Mark unpaid' : 'Mark as paid'}</button>
@@ -872,29 +848,35 @@ function viewInvoice(id) {
     // "Save as PDF" in the print dialog takes its file name from the page title
     const t = document.title; document.title = fileName; fitPaper(); window.print(); document.title = t;
   };
-  document.getElementById('mail').onclick = e => emailInvoice(e.currentTarget, fileName, inv);
   document.getElementById('dl').onclick = e => {
     const btn = e.currentTarget;
     if (btn.disabled) return;
-    openMenu(btn, [{ v: 'pdf', t: 'PDF', s: 'Same as the printed bill' }, { v: 'docx', t: 'Word (.docx)', s: 'Editable document' }, { v: 'xlsx', t: 'Excel (.xlsx)', s: 'Items and totals in cells' }], '', v => {
+    openMenu(btn, [{ v: 'pdf', t: 'PDF', s: 'Same as the printed bill' }, ...(feat('docs') ? [{ v: 'docx', t: 'Word (.docx)', s: 'Editable document' }, { v: 'xlsx', t: 'Excel (.xlsx)', s: 'Items and totals in cells' }] : [])], '', v => {
       if (v === 'pdf') downloadPdf(btn, fileName);
       else if (v === 'docx') downloadWord(btn, fileName, inv);
       else downloadExcel(btn, fileName, inv);
     });
   };
   document.getElementById('pay').onclick = async () => {
-    if (inv.status === 'paid') { inv.status = 'unpaid'; inv.paidDate = ''; }
-    else { inv.status = 'paid'; inv.paidDate = prompt('Payment date (YYYY-MM-DD)', today()) || today(); }
-    await save(); viewInvoice(id);
+    const paid = inv.status !== 'paid', paidDate = paid ? (prompt('Payment date (YYYY-MM-DD)', today()) || today()) : '';
+    const r2 = await api('POST', '/api/invoices/' + encodeURIComponent(id) + '/status', { status: paid ? 'paid' : 'unpaid', paidDate });
+    if (!r2.ok) return alert(await r2.text());
+    viewInvoice(id);
   };
   document.getElementById('del').onclick = async () => {
     if (!confirm('Delete invoice ' + inv.no + '? This cannot be undone.')) return;
-    db.invoices = db.invoices.filter(i => i.id !== id); await save(); location.hash = '#/invoices';
+    const r2 = await api('DELETE', '/api/invoices/' + encodeURIComponent(id));
+    if (!r2.ok) return alert(await r2.text());
+    location.hash = '#/invoices';
   };
 }
 
 // ---------- customers ----------
-function customers() {
+async function customers() {
+  const here = location.hash;
+  const tr = await api('GET', '/api/stats/customers');
+  const totals = tr.ok ? await tr.json() : {};
+  if (location.hash !== here) return;
   $app.innerHTML = `<h1>Customers</h1>
   <div class="card"><h2>Add new customer</h2>
     <div class="row" style="align-items:flex-start">
@@ -911,7 +893,7 @@ function customers() {
     <td data-k="Billing address"><textarea data-c="${c.id}.address" placeholder="Enter billing address">${esc(c.address)}</textarea></td>
     <td data-k="Shipping address"><textarea data-c="${c.id}.shipAddress" placeholder="Optional">${esc(c.shipAddress || '')}</textarea></td>
     <td data-k="GST No."><input data-c="${c.id}.gst" value="${esc(c.gst)}" placeholder="Optional"></td>
-    <td data-k="Billed" class="n">₹${money0(db.invoices.filter(i => i.customerId === c.id).reduce((s, i) => s + calc(i).rounded, 0))}</td>
+    <td data-k="Billed" class="n">₹${money0(totals[c.id] || 0)}</td>
     <td class="c-del"><button class="btn sm danger" data-del="${c.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="6" class="muted">No customers yet. Add your first customer above.</td></tr>'}</tbody></table>
   <p class="muted" style="margin:10px 0 0;font-size:12px">When you pick a customer on an invoice, Bill To and Ship To are filled from here. Changes do not alter old invoices.</p></div>`;
   document.querySelectorAll('[data-c]').forEach(el => el.onchange = async () => {
@@ -940,17 +922,12 @@ function customers() {
 }
 
 // ---------- items ----------
-function itemStats() {
-  const st = {};
-  db.invoices.forEach(inv => inv.lines.forEach(l => {
-    const s = st[l.item] || (st[l.item] = { qty: 0, amt: 0 });
-    s.qty += +l.count || 0; s.amt += (+l.count || 0) * (+l.cost || 0);
-  }));
-  return st;
-}
-function items() {
+async function items() {
+  const here = location.hash;
   let q = '';
-  const stats = itemStats();
+  const sr = await api('GET', '/api/stats/items');
+  const stats = sr.ok ? await sr.json() : {};
+  if (location.hash !== here) return;
   const Dt = colOn('details'), H = colOn('hsn'), U = colOn('unit'), G = colOn('itemGst');
   const cols = 5 + Dt + H + U + G;
   $app.innerHTML = `<h1>Items</h1>
@@ -1065,21 +1042,25 @@ const setWs = id => { wsId = id || ''; if (wsId) sessionStorage.setItem('ws', ws
 
 async function api(method, url, body) {
   const headers = { 'Content-Type': 'application/json' };
-  if (wsId && url === '/api/db') headers['X-Workspace'] = wsId;
+  if (wsId && /^\/api\/(ws|invoices|stats|dashboard)\b/.test(url)) headers['X-Workspace'] = wsId; // admin viewing a vendor
   const r = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   if (r.status === 401 && url !== '/api/login') { me = null; showLogin(); throw new Error('auth'); }
   return r;
 }
+// the business's settings, customers and items (bills are loaded one page / one bill at a time)
 async function load() {
-  const r = await api('GET', '/api/db');
+  const r = await api('GET', '/api/ws');
   if (r.status === 403 && wsId) { setWs(''); return load(); }
+  if (!r.ok) throw new Error(await r.text());
   db = await r.json();
-  const old = db.invoices.filter(i => !i.dueDate && i.date);
-  if (old.length) { old.forEach(i => { i.dueDate = addDays(i.date, dueDays()); }); await save(); }
 }
 async function save() {
-  const r = await api('PUT', '/api/db', db);
+  const r = await api('PUT', '/api/ws', { settings: db.settings, customers: db.customers, items: db.items });
   if (!r.ok) alert('Save failed: ' + await r.text());
+}
+function loadError(e) {
+  $app.innerHTML = `<div class="card"><h2>Could not load this page</h2><p class="err">${esc(e && e.message || 'Please check your internet connection.')}</p><button class="btn" id="retry">Try again</button></div>`;
+  document.getElementById('retry').onclick = route;
 }
 
 // ---------- colour helpers / theme ----------
@@ -1245,7 +1226,7 @@ function cropLogo(src) {
 function renderChrome() {
   document.body.classList.remove('authless');
   const s = db ? db.settings : {};
-  document.title = s.name ? s.name + ' · ' + brand.appName : brand.appName;
+  document.title = (brand.appName || 'NovaBill') + (s.name ? ' · ' + s.name : ''); // app name first, e.g. "NovaBill · Salt and Pepper Food Chain"
   const logo = s.logo ? `<img src="${esc(s.logo)}" alt="${esc(s.name)}">` : `<img class="deflogo" src="${esc(brand.logo || 'novabill-logo.png')}" alt="${esc(brand.appName)}">`;
   document.getElementById('top').innerHTML = `
     <a class="brand" href="#/dashboard">${logo}</a>
@@ -1334,6 +1315,92 @@ function showChangePassword(force) {
 
 // ---------- vendors (admin) ----------
 const genPw = () => { const c = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'; return Array.from(crypto.getRandomValues(new Uint8Array(10)), v => c[v % c.length]).join(''); };
+// ---------- admin: vendor profile, activity, feature switches, edit + monthly report ----------
+const VPROF = [['contact', 'Contact person', 'text'], ['phone', 'Phone', 'tel'], ['email', 'Email', 'email'], ['gst', 'GSTIN', 'text'], ['city', 'City', 'text']];
+const VFEAT = [
+  { k: 'docs', short: 'Word / Excel', t: 'Download as Word / Excel', s: 'PDF download always stays on' },
+  { k: 'quotepo', short: 'Quote / PO', t: 'Quote No. / PO No. on bills', s: 'Optional fields on the invoice' },
+  { k: 'stock', short: 'Stock', t: 'Stock (material in / out)', s: 'Coming soon', soon: true },
+  { k: 'jobwork', short: 'Job work', t: 'Job work (orders, delivery challans)', s: 'Coming soon', soon: true },
+];
+const INACTIVE_DAYS = 14;
+// is a feature on for the signed-in user? (admin always has everything)
+const feat = k => !me || me.role === 'admin' || !me.features || me.features[k] !== false;
+const agoText = d => d <= 0 ? 'today' : d === 1 ? '1 day ago' : d + ' days ago';
+function vendorRow(u) {
+  const p = u.profile || {}, lb = u.lastBill ? daysBetween(u.lastBill, today()) : null, ll = u.lastLoginAt ? daysBetween(localIso(new Date(u.lastLoginAt)), today()) : null;
+  const sub = [p.contact, p.phone && 'Ph: ' + p.phone, p.email, p.city, p.gst && 'GST: ' + p.gst].filter(Boolean).join(' · ');
+  const q = [u.name, u.company, u.username, p.contact, p.phone, p.email, p.city, p.gst].filter(Boolean).join(' ').toLowerCase();
+  return `<tr data-q="${esc(q)}">
+    <td data-k="Company"><b>${esc(u.name)}</b>${u.company && u.company !== u.name ? `<span class="vsub">Bills as: ${esc(u.company)}</span>` : ''}<span class="vsub">${sub ? esc(sub) : '<i>No profile details</i>'}</span></td>
+    <td data-k="Username">${esc(u.username)}</td>
+    <td data-k="Activity" class="when"><small>Last login</small>${u.lastLoginAt ? `${fmtDate(localIso(new Date(u.lastLoginAt)))} <span class="muted">(${agoText(ll)})</span>` : '<span class="muted">Not since this update</span>'}
+      <small>Last bill</small>${u.lastBill ? `${fmtDate(u.lastBill)} <span class="muted">(${agoText(lb)})</span>` : '<span class="muted">No bills</span>'}${lb !== null && lb > INACTIVE_DAYS ? `<span class="tagi">Inactive ${lb} days</span>` : ''}</td>
+    <td data-k="Invoices" class="n">${u.invoices}</td><td data-k="Billed" class="n">₹${money0(u.billed)}</td><td data-k="Pending" class="n">₹${money0(u.pending)}</td>
+    <td data-k="Status"><span class="badge ${u.active ? 'paid' : 'overdue'}">${u.active ? 'active' : 'disabled'}</span></td>
+    <td data-k="Features"><div class="chips">${VFEAT.map(f => `<span class="chip${f.soon ? ' soon' : u.features && u.features[f.k] === false ? ' off' : ''}" title="${esc(f.t)}${f.soon ? ' (coming soon)' : ''}">${f.short}</span>`).join('')}</div></td>
+    <td class="acts"><button class="btn sm" data-open="${u.id}">Open</button><button class="btn sm" data-edit="${u.id}">Edit / Features</button><button class="btn sm" data-rep="${u.id}">Monthly report</button><button class="btn sm" data-tog="${u.id}">${u.active ? 'Disable' : 'Enable'}</button><button class="btn sm" data-pw="${u.id}">Reset password</button><button class="btn sm danger" data-del="${u.id}">Delete</button></td></tr>`;
+}
+// small window (Escape or Close button closes it)
+function vdialog(html) {
+  const bg = document.createElement('div'); bg.className = 'dlg-bg';
+  bg.innerHTML = `<div class="card dlg" role="dialog" aria-modal="true">${html}</div>`;
+  document.body.appendChild(bg);
+  const close = () => { bg.remove(); document.removeEventListener('keydown', onKey, true); };
+  const onKey = e => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', onKey, true);
+  bg.querySelectorAll('[data-act="close"]').forEach(b => b.onclick = close);
+  return { bg, close };
+}
+function editVendor(u, reload) {
+  const p = u.profile || {}, on = k => !(u.features && u.features[k] === false);
+  const f = (k, l, v, t = 'text', ph = 'Optional') => `<div class="field"><label>${l}</label><input data-f="${k}" type="${t}" value="${esc(v || '')}" placeholder="${ph}"></div>`;
+  const { bg, close } = vdialog(`<h2>Edit vendor: ${esc(u.name)}</h2>
+    <div class="row">${f('company', 'Company name *', u.name, 'text', 'Enter company name')}${f('username', 'Username *', u.username, 'text', 'Enter username')}</div>
+    <div class="row">${VPROF.slice(0, 3).map(([k, l, t]) => f(k, l, p[k], t)).join('')}</div>
+    <div class="row">${VPROF.slice(3).map(([k, l, t]) => f(k, l, p[k], t)).join('')}</div>
+    <h2 style="margin-top:8px">Features for this vendor</h2>
+    ${VFEAT.map(x => `<div class="feat"><div><b>${x.t}</b><small>${x.s}</small></div><label class="tgl${x.soon ? ' dis' : ''}"><input type="checkbox" data-ft="${x.k}" ${x.soon ? 'disabled' : on(x.k) ? 'checked' : ''}><i></i><span>${x.soon ? 'Soon' : on(x.k) ? 'On' : 'Off'}</span></label></div>`).join('')}
+    <p class="muted" style="font-size:12px;margin:8px 0 0">Off = the button / field is hidden for this vendor. Their bills and data are never deleted.</p>
+    <p class="err" data-msg style="margin:8px 0 0"></p>
+    <div class="actions" style="margin-top:12px"><button class="btn primary" type="button" data-act="save">Save</button><button class="btn" type="button" data-act="close">Cancel</button></div>`);
+  bg.querySelectorAll('[data-ft]').forEach(cb => cb.onchange = () => { cb.parentElement.querySelector('span').textContent = cb.checked ? 'On' : 'Off'; });
+  bg.querySelector('[data-act="save"]').onclick = async () => {
+    const v = k => bg.querySelector(`[data-f="${k}"]`).value.trim(), msg = bg.querySelector('[data-msg]');
+    if (!v('company') || !v('username')) { msg.textContent = 'Company name and username are required'; return; }
+    if (v('email') && !emailOk(v('email'))) { msg.textContent = 'Please check the email address'; return; }
+    if (v('phone') && !phoneOk(v('phone'))) { msg.textContent = 'Please check the phone number'; return; }
+    const features = {}; VFEAT.filter(x => !x.soon).forEach(x => { features[x.k] = bg.querySelector(`[data-ft="${x.k}"]`).checked; });
+    const r = await api('PATCH', '/api/admin/users/' + u.id, { company: v('company'), username: v('username'), profile: Object.fromEntries(VPROF.map(([k]) => [k, v(k)])), features });
+    if (!r.ok) { msg.textContent = await r.text(); return; }
+    close(); reload(`✅ Saved <b>${esc(v('company'))}</b>.`);
+  };
+}
+async function vendorReport(u) {
+  const r = await api('GET', '/api/admin/users/' + u.id + '/report');
+  if (!r.ok) return alert(await r.text());
+  const d = await r.json(), T = d.months.reduce((a, m) => ({ bills: a.bills + m.bills, billed: a.billed + m.billed, received: a.received + m.received }), { bills: 0, billed: 0, received: 0 });
+  const { bg } = vdialog(`<h2>Monthly report: ${esc(d.company)}</h2>
+    ${d.months.length ? `<div class="scroll"><table class="mtable"><thead><tr><th>Month</th><th class="n">Bills</th><th class="n">Billed</th><th class="n">Received</th><th class="n">Pending</th></tr></thead><tbody>
+    ${d.months.map(m => `<tr><td><b>${monthLabel(m.month)}</b></td><td class="n">${m.bills}</td><td class="n">₹${money0(m.billed)}</td><td class="n" style="color:var(--green)">₹${money0(m.received)}</td><td class="n">₹${money0(m.pending)}</td></tr>`).join('')}
+    <tr class="tf"><td>Total</td><td class="n">${T.bills}</td><td class="n">₹${money0(T.billed)}</td><td class="n">₹${money0(T.received)}</td><td class="n">₹${money0(T.billed - T.received)}</td></tr></tbody></table></div>
+    <p class="muted" style="font-size:12px;margin:8px 0 0">Bill totals include GST (rounded), the same as the vendor's own dashboard.</p>` : '<p class="muted">No bills yet.</p>'}
+    <div class="actions" style="margin-top:12px">${d.months.length ? '<button class="btn primary" type="button" data-act="xl">Download as Excel</button>' : ''}<button class="btn" type="button" data-act="close">Close</button></div>`);
+  const xl = bg.querySelector('[data-act="xl"]');
+  if (xl) xl.onclick = async () => {
+    xl.disabled = true; const label = xl.textContent; xl.textContent = 'Preparing…';
+    try {
+      await loadLib('vendor/xlsx.full.min.js'); const X = window.XLSX;
+      const rows = [['Month', 'Bills', 'Billed (₹)', 'Received (₹)', 'Pending (₹)'], ...d.months.slice().reverse().map(m => [monthLabel(m.month), m.bills, m.billed, m.received, m.pending]), [], ['Total', T.bills, T.billed, T.received, T.billed - T.received]];
+      const ws = X.utils.aoa_to_sheet(rows); ws['!cols'] = [{ wch: 12 }, { wch: 8 }, { wch: 14 }, { wch: 14 }, { wch: 14 }];
+      for (let i = 1; i < rows.length; i++) for (let c = 2; c <= 4; c++) { const x = ws[X.utils.encode_cell({ r: i, c })]; if (x && x.t === 'n') x.z = '#,##0'; }
+      const wb = X.utils.book_new(); X.utils.book_append_sheet(wb, ws, 'Monthly report');
+      saveBlob(new Blob([X.write(wb, { bookType: 'xlsx', type: 'array' })], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), safeFile(d.company.replace(/\s+/g, '_') + '_monthly_report') + '.xlsx');
+    } catch (e) { console.error('xlsx', e); alert('Could not make the Excel file. Please try again.'); }
+    finally { xl.disabled = false; xl.textContent = label; }
+  };
+}
+
 async function vendors(notice) {
   if (me.role !== 'admin') { location.hash = '#/dashboard'; return; }
   if (wsId) { setWs(''); await load(); applyTheme(); renderChrome(); }
@@ -1345,15 +1412,14 @@ async function vendors(notice) {
       <div class="field" style="flex:2"><label>Company name *</label><input id="v_co" required placeholder="Enter company name"></div>
       <div class="field"><label>Username *</label><input id="v_us" required autocapitalize="none" placeholder="Enter username"></div>
       <div class="field"><label>Password *</label><input id="v_pw" required minlength="6" value="${genPw()}" placeholder="Enter password"></div>
-      <div class="field" style="flex:0 0 auto;min-width:0"><button class="btn primary">+ Create vendor</button></div></div></form>
+      <div class="field" style="flex:0 0 auto;min-width:0"><button class="btn primary">+ Create vendor</button></div></div>
+    <div class="row" style="align-items:flex-end">${VPROF.map(([k, l, t]) => `<div class="field"><label>${l}</label><input id="vp_${k}" type="${t}" placeholder="Optional"></div>`).join('')}</div></form>
     <p class="muted" style="font-size:12px;margin:0">Share the username and password with the vendor yourself. They can change it later from Settings if they want.</p>
     <div id="msg" class="${notice ? 'ok' : ''}">${notice || ''}</div></div>
-  <div class="card"><h2>Vendor accounts (${list.length})</h2>
-  ${list.length ? `<table class="stack vendT"><thead><tr><th>Company</th><th>Username</th><th class="n">Invoices</th><th class="n">Billed</th><th class="n">Pending</th><th>Status</th><th></th></tr></thead><tbody>
-  ${list.map(u => `<tr><td><b>${esc(u.company || u.name)}</b></td><td>${esc(u.username)}</td>
-    <td class="n">${u.invoices}</td><td class="n">₹${money0(u.billed)}</td><td class="n">₹${money0(u.pending)}</td>
-    <td><span class="badge ${u.active ? 'paid' : 'overdue'}">${u.active ? 'active' : 'disabled'}</span></td>
-    <td class="acts"><button class="btn sm" data-open="${u.id}">Open</button><button class="btn sm" data-tog="${u.id}">${u.active ? 'Disable' : 'Enable'}</button><button class="btn sm" data-pw="${u.id}">Reset password</button><button class="btn sm danger" data-del="${u.id}">Delete</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted">No vendors yet. Add your first vendor above.</p>'}</div>
+  <div class="card"><div class="vhead"><h2 style="margin:0">Vendor accounts (${list.length})</h2>${list.length > 1 ? '<input id="vq" type="search" placeholder="Search name, username, phone, GSTIN, city">' : ''}</div>
+  ${list.length ? `<table class="stack vendT2"><thead><tr><th>Company</th><th>Username</th><th>Activity</th><th class="n">Invoices</th><th class="n">Billed</th><th class="n">Pending</th><th>Status</th><th>Features</th><th></th></tr></thead><tbody>
+  ${list.map(u => vendorRow(u)).join('')}</tbody></table>
+  <p class="muted" style="margin:10px 0 0;font-size:12px">“Inactive” shows when a vendor has made no bill for more than ${INACTIVE_DAYS} days.</p>` : '<p class="muted">No vendors yet. Add your first vendor above.</p>'}</div>
   <div class="card"><h2>Login page branding</h2>
     <div class="row" style="align-items:center">
       <div class="field"><label>App name</label><input id="b_name" value="${esc(brand.appName)}" placeholder="Enter app name"></div>
@@ -1363,11 +1429,17 @@ async function vendors(notice) {
   const reload = n => vendors(n);
   document.getElementById('nv').onsubmit = async e => {
     e.preventDefault();
-    const body = { company: v_co.value, username: v_us.value, password: v_pw.value };
+    const body = { company: v_co.value, username: v_us.value, password: v_pw.value, profile: Object.fromEntries(VPROF.map(([k]) => [k, document.getElementById('vp_' + k).value])) };
+    const bad = body.profile.email.trim() && !emailOk(body.profile.email) ? 'Please check the email address' : body.profile.phone.trim() && !phoneOk(body.profile.phone) ? 'Please check the phone number' : '';
+    if (bad) { const m = document.getElementById('msg'); m.className = 'err'; m.textContent = bad; return; }
     const r = await api('POST', '/api/admin/users', body);
     if (!r.ok) { const m = document.getElementById('msg'); m.className = 'err'; m.textContent = await r.text(); return; }
     reload(`✅ Vendor created. Share these login details — Username: <b>${esc(body.username)}</b> &nbsp; Password: <b>${esc(body.password)}</b>`);
   };
+  const vq = document.getElementById('vq');
+  if (vq) vq.oninput = () => { const t = vq.value.trim().toLowerCase(); document.querySelectorAll('.vendT2 tbody tr').forEach(tr => { tr.style.display = !t || tr.dataset.q.includes(t) ? '' : 'none'; }); };
+  document.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => editVendor(list.find(x => x.id === b.dataset.edit), reload));
+  document.querySelectorAll('[data-rep]').forEach(b => b.onclick = () => vendorReport(list.find(x => x.id === b.dataset.rep)));
   document.querySelectorAll('[data-open]').forEach(b => b.onclick = async () => { setWs(b.dataset.open); await load(); applyTheme(); renderChrome(); location.hash = '#/dashboard'; route(); });
   document.querySelectorAll('[data-tog]').forEach(b => b.onclick = async () => {
     const u = list.find(x => x.id === b.dataset.tog);

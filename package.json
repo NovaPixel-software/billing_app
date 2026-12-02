@@ -2,11 +2,14 @@
   "name": "billing-app",
   "version": "1.0.0",
   "private": true,
-  "description": "Multi-vendor GST billing app (zero dependencies)",
+  "description": "Multi-vendor GST billing app (MongoDB)",
   "scripts": {
     "start": "node server.js"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=20.12"
+  },
+  "dependencies": {
+    "mongodb": "^6.22.0"
   }
 }

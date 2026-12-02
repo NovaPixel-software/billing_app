@@ -8,3 +8,10 @@ data/
 *.tmp
 # large demo recordings
 demo/*.mp4
+
+# database connection string (password) - never commit
+.env
+.env.*
+
+# installed packages (Vercel installs them from package.json)
+node_modules/
