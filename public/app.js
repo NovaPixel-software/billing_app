@@ -382,7 +382,8 @@ function editor(id) {
   const party = (k, title) => `<div class="card" style="flex:1;min-width:260px"><h2>${title}</h2>
     <div class="field"><label>Name</label><input data-p="${k}.name" value="${esc(inv[k].name)}" placeholder="Enter name"></div>
     <div class="field"><label>Address</label><textarea data-p="${k}.address" placeholder="Enter address">${esc(inv[k].address)}</textarea></div>
-    <div class="field"><label>GST No.</label><input data-p="${k}.gst" value="${esc(inv[k].gst)}" placeholder="Enter GST No. (optional)"></div></div>`;
+    <div class="field"><label>GST No.</label><input data-p="${k}.gst" value="${esc(inv[k].gst)}" placeholder="Enter GST No. (optional)"></div>
+    ${k === 'billTo' ? `<div class="row tight" style="gap:12px"><div class="field"><label>Phone <span class="muted" style="font-weight:400">(optional)</span></label><input type="tel" data-p="${k}.phone" value="${esc(inv[k].phone || '')}" placeholder="Enter phone no."></div><div class="field"><label>Email <span class="muted" style="font-weight:400">(optional)</span></label><input type="email" data-p="${k}.email" value="${esc(inv[k].email || '')}" placeholder="Enter email"></div></div>` : ''}</div>`;
 
   const draw = () => {
     const LD = inv.lineDates;
@@ -451,7 +452,7 @@ function editor(id) {
     if ($('disc')) $('disc').oninput = e => { inv.discount = e.target.value; totals(); };
     $('cust').onclick = e => openMenu(e.currentTarget, db.customers.map(c => ({ v: c.id, t: c.name, s: (c.address || '').split('\n')[0] })), inv.customerId, v => {
       const c = db.customers.find(x => x.id === v); inv.customerId = v;
-      if (c) { inv.billTo = { name: c.name, address: c.address, gst: c.gst }; inv.shipTo = { ...inv.billTo, address: c.shipAddress || c.address }; sameShip = !c.shipAddress || c.shipAddress === c.address; autoTax(); draw(); }
+      if (c) { inv.billTo = { name: c.name, address: c.address, gst: c.gst, phone: c.phone || '', email: c.email || '' }; inv.shipTo = { ...inv.billTo, address: c.shipAddress || c.address }; sameShip = !c.shipAddress || c.shipAddress === c.address; autoTax(); draw(); }
     }, { search: db.customers.length > 6 });
     $('lnd').onchange = e => { inv.lineDates = e.target.checked; if (inv.lineDates) inv.lines.forEach(l => { if (!l.date) l.date = inv.date; }); draw(); };
     $('same').onchange = e => { sameShip = e.target.checked; if (sameShip) inv.shipTo = { ...inv.billTo }; draw(); };
@@ -530,7 +531,12 @@ function editor(id) {
       if (db.invoices.some(i => i.no === inv.no && i.id !== inv.id)) return alert('Invoice number already exists');
       // remember new customers / items / rates
       let c = db.customers.find(x => x.name.toLowerCase() === inv.billTo.name.trim().toLowerCase());
+      ['phone', 'email'].forEach(f => { inv.billTo[f] = String(inv.billTo[f] || '').trim(); if (!inv.billTo[f]) delete inv.billTo[f]; });
+      if (inv.billTo.phone && !phoneOk(inv.billTo.phone)) return alert('Please check the phone number in Bill To');
+      if (inv.billTo.email && !emailOk(inv.billTo.email)) return alert('Please check the email address in Bill To');
       if (!c) { c = { id: uid('c'), ...inv.billTo, shipAddress: inv.shipTo.address && inv.shipTo.address !== inv.billTo.address ? inv.shipTo.address : '' }; db.customers.push(c); }
+      else ['phone', 'email'].forEach(f => { if (inv.billTo[f] && !c[f]) c[f] = inv.billTo[f]; }); // remember a newly typed phone / email for next time
+      if (sameShip) inv.shipTo = { ...inv.billTo };
       inv.customerId = c.id;
       inv.lines.forEach(l => { const it = db.items.find(x => x.name === l.item); if (!it) db.items.push({ id: uid('i'), name: l.item, details: '', hsn: l.hsn || '', unit: l.unit || '', rate: l.cost, gst: hasOwnGst(l) ? l.gst : '' }); });
       if (existing) db.invoices[db.invoices.findIndex(i => i.id === inv.id)] = inv; else db.invoices.push(inv);
@@ -579,13 +585,13 @@ window.addEventListener('beforeprint', fitPaper);
 // Downloads the invoice / menu on screen as a PDF file, laid out exactly like the printed page.
 let pdfLib;
 const loadPdfLib = () => pdfLib || (pdfLib = new Promise((ok, no) => { const sc = document.createElement('script'); sc.src = 'vendor/html2pdf.bundle.min.js'; sc.onload = ok; sc.onerror = () => { pdfLib = null; no(new Error('load')); }; document.head.appendChild(sc); }));
-async function downloadPdf(btn, name) {
-  const p = document.querySelector('.paper'); if (!p || btn.disabled) return;
-  const label = btn.textContent; btn.disabled = true; btn.textContent = 'Preparing…';
+// Builds the PDF of the invoice / menu on screen (laid out like the printed page). Returns { pdf, file }.
+async function makePdf(name) {
+  const p = document.querySelector('.paper'); if (!p) throw new Error('no paper');
   try {
     await loadPdfLib();
     fitPaper();
-    const fit = parseFloat(p.style.getPropertyValue('--fit')) || 1, file = name.replace(/[^\w .&()-]+/g, '-').trim() + '.pdf';
+    const fit = parseFloat(p.style.getPropertyValue('--fit')) || 1, file = safeFile(name) + '.pdf';
     document.body.classList.add('measuring'); p.style.width = (186 / fit) + 'mm';
     // a shrunk invoice is drawn on a proportionally larger sheet, then placed on a true A4 page
     const w = html2pdf().set({
@@ -594,17 +600,86 @@ async function downloadPdf(btn, name) {
       jsPDF: { unit: 'mm', format: [210 / fit, 297 / fit], orientation: 'portrait' },
       pagebreak: { mode: ['css'], avoid: ['tr', '.mi', '.lower', '.terms', '.thanks'] }
     }).from(p);
-    if (fit === 1) await w.save();
-    else {
-      const cv = await w.toCanvas().get('canvas'), pdf = await w.toPdf().get('pdf');
-      const old = pdf.getNumberOfPages();
-      pdf.addPage('a4', 'portrait');
-      pdf.addImage(cv.toDataURL('image/jpeg', 0.95), 'JPEG', 12, 12, 186, Math.min(273, cv.height * 186 / cv.width));
-      for (let k = old; k >= 1; k--) pdf.deletePage(k);
-      pdf.save(file);
-    }
-  } catch (e) { console.error('pdf', e); alert('Could not make the PDF. Use Print and choose "Save as PDF" instead.'); }
-  finally { p.style.width = ''; document.body.classList.remove('measuring'); btn.disabled = false; btn.textContent = label; }
+    if (fit === 1) return { pdf: await w.toPdf().get('pdf'), file };
+    const cv = await w.toCanvas().get('canvas'), pdf = await w.toPdf().get('pdf');
+    const old = pdf.getNumberOfPages();
+    pdf.addPage('a4', 'portrait');
+    pdf.addImage(cv.toDataURL('image/jpeg', 0.95), 'JPEG', 12, 12, 186, Math.min(273, cv.height * 186 / cv.width));
+    for (let k = old; k >= 1; k--) pdf.deletePage(k);
+    return { pdf, file };
+  } finally { p.style.width = ''; document.body.classList.remove('measuring'); }
+}
+async function downloadPdf(btn, name) {
+  if (!document.querySelector('.paper') || btn.disabled) return;
+  const label = btn.textContent; btn.disabled = true; btn.textContent = 'Preparing…';
+  try { const { pdf, file } = await makePdf(name); pdf.save(file); }
+  catch (e) { console.error('pdf', e); alert('Could not make the PDF. Use Print and choose "Save as PDF" instead.'); }
+  finally { btn.disabled = false; btn.textContent = label; }
+}
+
+// ---------- Email: share the bill PDF to a mail app (Gmail / Outlook / WhatsApp…); else download + mail draft ----------
+const phoneOk = p => { const d = String(p || '').replace(/[s()+-]/g, ''); return /^d{6,15}$/.test(d) && /^[ds()+-]+$/.test(String(p).trim()); };
+const emailOk = e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(e || '').trim());
+function mailText(inv) {
+  const s = db.settings, c = calc(inv), first = (inv.billTo.name || '').trim();
+  const subject = `Invoice ${inv.no} from ${s.name}`;
+  const body = `Dear ${first || 'Sir/Madam'},\n\nPlease find attached invoice ${inv.no} dated ${fmtDate(inv.date)} for ₹${money0(c.rounded)}`
+    + `${inv.status === 'paid' ? ' (paid, thank you).' : `, due by ${fmtDate(dueOf(inv))}.`}`
+    + `${inv.poNo ? `\nYour PO No.: ${inv.poNo}` : ''}\n\nThank you for your business.\n\nRegards,\n${s.name}${s.phone ? '\nPh: ' + s.phone : ''}`;
+  return { subject, body };
+}
+async function emailInvoice(btn, name, inv) {
+  if (btn.disabled) return;
+  const { subject, body } = mailText(inv);
+  const label = btn.textContent; btn.disabled = true; btn.textContent = 'Preparing…';
+  let made;
+  try { made = await makePdf(name); }
+  catch (e) { console.error('pdf', e); alert('Could not make the PDF. Use Print and choose "Save as PDF" instead.'); return; }
+  finally { btn.disabled = false; btn.textContent = label; }
+  const pdfFile = new File([made.pdf.output('blob')], made.file, { type: 'application/pdf' });
+  const canShare = !!(navigator.canShare && navigator.share && navigator.canShare({ files: [pdfFile] }));
+  const to = (inv.billTo.email || '').trim();
+  const mailto = `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  // web mail "new message" pages, filled in with To / Subject / message (a website cannot attach the file, so the PDF is downloaded alongside)
+  const gmail = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(to)}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  const outlook = `https://outlook.office.com/mail/deeplink/compose?to=${encodeURIComponent(to)}&subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  const phone = matchMedia('(pointer:coarse)').matches;
+  // making the PDF takes a moment, so the share window is opened from a second click (browsers require a fresh click)
+  const bg = document.createElement('div'); bg.className = 'dlg-bg';
+  bg.innerHTML = `<div class="card dlg" role="dialog" aria-modal="true" aria-label="Share invoice" style="width:min(560px,100%)">
+    <h2>Share invoice ${esc(inv.no)}</h2>
+    <p style="margin:0 0 6px">📎 <b>${esc(made.file)}</b> is ready.</p>
+    <p class="muted" style="margin:0 0 12px;font-size:13px">To: <b>${to ? esc(to) : 'no email saved for this customer'}</b>${to ? '' : ' (add it on the Customers page or in Bill To)'}</p>
+    <div class="actions" style="margin-top:4px;flex-wrap:wrap">
+      <button class="btn primary" type="button" data-act="gmail">Gmail</button>
+      <button class="btn" type="button" data-act="outlook">Outlook (web)</button>
+      ${canShare ? `<button class="btn" type="button" data-act="share">${phone ? 'Share (WhatsApp, apps…)' : 'Share (Mail app, WhatsApp…)'}</button>` : ''}
+      <button class="btn" type="button" data-act="draft">Other mail app</button>
+      <button class="btn" type="button" data-act="close">Close</button></div>
+    <p class="muted" style="margin:10px 0 0;font-size:12.5px"><b>Gmail / Outlook:</b> the PDF is saved and a new mail opens with To, Subject and message filled in. Drag the PDF from your downloads into the mail to attach it.${canShare ? `<br><b>Share:</b> opens ${phone ? 'your phone\'s share list (Gmail, WhatsApp…)' : 'the Windows share list (apps installed on this PC)'} with the PDF already attached.` : ''}</p>
+    <p class="err" data-msg style="margin:8px 0 0"></p></div>`;
+  document.body.appendChild(bg);
+  const close = () => { bg.remove(); document.removeEventListener('keydown', onKey, true); };
+  const onKey = e => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', onKey, true);
+  bg.querySelector('[data-act="close"]').onclick = close;
+  bg.querySelector('[data-act="draft"]').onclick = () => { made.pdf.save(made.file); setTimeout(() => { location.href = mailto; }, 400); close(); };
+  // open the web mail tab first (still inside the click, so it is not blocked as a pop-up), then save the PDF
+  const webmail = url => () => {
+    const w = window.open(url, '_blank');
+    if (w) { try { w.opener = null; } catch { } } // the mail tab cannot reach back into NovaBill
+    made.pdf.save(made.file);
+    if (!w) bg.querySelector('[data-msg]').innerHTML = `Your browser blocked the new tab. <a href="${esc(url)}" target="_blank" rel="noopener">Open the mail here</a>.`;
+    else close();
+  };
+  bg.querySelector('[data-act="gmail"]').onclick = webmail(gmail);
+  bg.querySelector('[data-act="outlook"]').onclick = webmail(outlook);
+  const sh = bg.querySelector('[data-act="share"]');
+  if (sh) sh.onclick = async () => {
+    if (to && navigator.clipboard) { try { await navigator.clipboard.writeText(to); } catch { } }
+    try { await navigator.share({ files: [pdfFile], title: subject, text: body }); close(); }
+    catch (e) { if (e && e.name === 'AbortError') return; console.error('share', e); bg.querySelector('[data-msg]').textContent = 'Sharing did not work here. Use Download ▾ → PDF and attach it to your mail.'; }
+  };
 }
 
 // ---------- Word / Excel download of one invoice ----------
@@ -708,8 +783,8 @@ async function downloadWord(btn, name, inv) {
     out.push(P(T(''), { after: 80 }));
 
     // bill to / ship to
-    const party = (title, p) => [P(T(title.toUpperCase(), { size: 16, bold: true, color: grey })), P(T(p.name, { bold: true, size: 21 })), ...lines(p.address), ...(p.gst ? [P([T('GST: '), T(p.gst, { bold: true })])] : [])];
-    out.push(new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, borders: gridB, rows: [new TableRow({ children: [cellOf(party('Bill To', inv.billTo), { w: 50 }), cellOf(party('Ship To', inv.shipTo), { w: 50 })] })] }));
+    const party = (title, p, contact) => [P(T(title.toUpperCase(), { size: 16, bold: true, color: grey })), P(T(p.name, { bold: true, size: 21 })), ...lines(p.address), ...(p.gst ? [P([T('GST: '), T(p.gst, { bold: true })])] : []), ...(contact && p.phone ? [P(T('Ph: ' + p.phone))] : []), ...(contact && p.email ? [P(T('Email: ' + p.email))] : [])];
+    out.push(new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, borders: gridB, rows: [new TableRow({ children: [cellOf(party('Bill To', inv.billTo, true), { w: 50 }), cellOf(party('Ship To', inv.shipTo), { w: 50 })] })] }));
     out.push(P(T(''), { after: 80 }));
 
     // items
@@ -752,13 +827,14 @@ function viewInvoice(id) {
   // optional columns are printed only when this invoice actually uses them
   const LD = invDates(inv), H = inv.lines.some(l => l.hsn), D = inv.lines.some(l => +l.disc), G = c.mixed || inv.lines.some(hasOwnGst);
   const dens = n > 18 ? ' c2' : n > 12 ? ' c1' : ''; // tighter spacing as the invoice gets longer
-  const party = (t, p) => `<div class="box"><span class="k">${t}</span><b class="nm">${esc(p.name)}</b>${esc(p.address)}${p.gst ? '\nGST: <b>' + esc(p.gst) + '</b>' : ''}</div>`;
+  const party = (t, p, contact) => `<div class="box"><span class="k">${t}</span><b class="nm">${esc(p.name)}</b>${esc(p.address)}${p.gst ? '\nGST: <b>' + esc(p.gst) + '</b>' : ''}${contact && p.phone ? '\nPh: ' + esc(p.phone) : ''}${contact && p.email ? '\nEmail: ' + esc(p.email) : ''}</div>`;
   const lbl = 'font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:#777;font-weight:600;display:block';
   const tr = (a, b, cls) => `<tr${cls ? ` class="${cls}"` : ''}><td>${a}</td><td>${b}</td></tr>`;
   const tot = totalRows(inv, c).map(t => tr(t.label, fmtTotal(t), t.cls)).join('');
   $app.innerHTML = `
   <div class="actions no-print">
     <button class="btn primary" id="dl" aria-haspopup="true">Download ▾</button>
+    <button class="btn" id="mail" title="Share this bill as a PDF (Gmail, Outlook, WhatsApp…)">Share</button>
     <button class="btn" id="print">Print</button>
     <a class="btn" href="#/edit/${inv.id}">Edit</a>
     <button class="btn" id="pay">${inv.status === 'paid' ? 'Mark unpaid' : 'Mark as paid'}</button>
@@ -770,7 +846,7 @@ function viewInvoice(id) {
       <div class="co">${s.logo ? `<b>${esc(s.name)}</b>` : ''}${esc(s.address).split('\n').join('<br>')}${s.phone ? '<br>Ph: ' + esc(s.phone) : ''}${(s.gst || s.pan) ? '<br>' + [s.gst && 'GSTIN: ' + esc(s.gst), s.pan && 'PAN: ' + esc(s.pan)].filter(Boolean).join(' &nbsp;|&nbsp; ') : ''}</div></div>
     <div class="ttl">TAX INVOICE</div>
     <div class="meta">${meta.map(([a, b, sub]) => `<div><span>${a}</span><b>${esc(b)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</div>`).join('')}</div>
-    <div class="parties">${party('Bill To', inv.billTo)}${party('Ship To', inv.shipTo)}</div>
+    <div class="parties">${party('Bill To', inv.billTo, true)}${party('Ship To', inv.shipTo)}</div>
     <div class="scroll"><table class="items" style="min-width:520px"><thead><tr><th class="c c-sno" style="width:42px">S.No</th>${LD ? '<th class="c-date" style="width:76px">Date</th>' : ''}<th>Item</th>${H ? '<th style="width:74px">HSN/SAC</th>' : ''}<th class="q" style="width:72px">Qty</th><th class="r" style="width:78px">Rate (₹)</th>${D ? '<th class="r" style="width:54px">Disc %</th>' : ''}${G ? '<th class="r" style="width:54px">GST %</th>' : ''}<th class="r" style="width:96px">Amount (₹)</th></tr></thead><tbody>
     ${inv.lines.map((l, i) => { const lc = lineCalc(inv, l); return `<tr><td class="c c-sno">${i + 1}</td>${LD ? `<td class="c-date">${fmtDate(l.date)}</td>` : ''}<td>${esc(l.item)}${LD ? `<small class="dt">${fmtDate(l.date)}</small>` : ''}</td>${H ? `<td>${esc(l.hsn || '')}</td>` : ''}<td class="q">${num(l.count)}${l.unit ? ' ' + esc(l.unit) : ''}</td><td class="r">${money(l.cost)}</td>${D ? `<td class="r">${+l.disc ? num(l.disc) + '%' : ''}</td>` : ''}${G ? `<td class="r">${num(lc.rate)}%</td>` : ''}<td class="r">${money(lc.amount)}</td></tr>`; }).join('')}
     </tbody></table></div>
@@ -796,6 +872,7 @@ function viewInvoice(id) {
     // "Save as PDF" in the print dialog takes its file name from the page title
     const t = document.title; document.title = fileName; fitPaper(); window.print(); document.title = t;
   };
+  document.getElementById('mail').onclick = e => emailInvoice(e.currentTarget, fileName, inv);
   document.getElementById('dl').onclick = e => {
     const btn = e.currentTarget;
     if (btn.disabled) return;
@@ -822,15 +899,17 @@ function customers() {
   <div class="card"><h2>Add new customer</h2>
     <div class="row" style="align-items:flex-start">
       <div class="field" style="flex:2"><label>Customer name *</label><input id="c_name" placeholder="Enter customer name"></div>
-      <div class="field" style="flex:1"><label>GST No.</label><input id="c_gst" placeholder="Enter GST No. (optional)"></div></div>
+      <div class="field" style="flex:1"><label>GST No.</label><input id="c_gst" placeholder="Optional"></div>
+      <div class="field" style="flex:1"><label>Phone</label><input id="c_phone" type="tel" placeholder="Optional"></div>
+      <div class="field" style="flex:1.3"><label>Email</label><input id="c_email" type="email" placeholder="Optional"></div></div>
     <div class="row" style="align-items:flex-start">
       <div class="field"><label>Billing address</label><textarea id="c_addr" style="min-height:76px" placeholder="Enter billing address"></textarea></div>
       <div class="field"><label>Shipping address</label><textarea id="c_ship" style="min-height:76px" placeholder="Enter shipping address (optional, if different from billing)"></textarea></div></div>
     <button class="btn primary" id="c_add">+ Add customer</button></div>
-  <div class="card"><table class="stack custT2"><thead><tr><th style="width:19%">Name</th><th>Billing address</th><th>Shipping address</th><th style="width:176px">GST No.</th><th class="n" style="width:96px">Billed</th><th style="width:84px"></th></tr></thead><tbody>
-  ${db.customers.map(c => `<tr><td data-k="Name"><input data-c="${c.id}.name" value="${esc(c.name)}" placeholder="Enter name"></td>
-    <td data-k="Billing address"><textarea data-c="${c.id}.address" style="min-height:64px" placeholder="Enter billing address">${esc(c.address)}</textarea></td>
-    <td data-k="Shipping address"><textarea data-c="${c.id}.shipAddress" style="min-height:64px" placeholder="Optional">${esc(c.shipAddress || '')}</textarea></td>
+  <div class="card"><table class="stack custT2"><thead><tr><th style="width:27%">Customer / Phone / Email</th><th>Billing address</th><th>Shipping address</th><th style="width:170px">GST No.</th><th class="n" style="width:90px">Billed</th><th style="width:84px"></th></tr></thead><tbody>
+  ${db.customers.map(c => `<tr><td data-k="Customer" class="c-who"><input data-c="${c.id}.name" value="${esc(c.name)}" placeholder="Enter name" class="nm"><input type="tel" data-c="${c.id}.phone" value="${esc(c.phone || '')}" placeholder="Phone (optional)"><input type="email" data-c="${c.id}.email" value="${esc(c.email || '')}" placeholder="Email (optional)"></td>
+    <td data-k="Billing address"><textarea data-c="${c.id}.address" placeholder="Enter billing address">${esc(c.address)}</textarea></td>
+    <td data-k="Shipping address"><textarea data-c="${c.id}.shipAddress" placeholder="Optional">${esc(c.shipAddress || '')}</textarea></td>
     <td data-k="GST No."><input data-c="${c.id}.gst" value="${esc(c.gst)}" placeholder="Optional"></td>
     <td data-k="Billed" class="n">₹${money0(db.invoices.filter(i => i.customerId === c.id).reduce((s, i) => s + calc(i).rounded, 0))}</td>
     <td class="c-del"><button class="btn sm danger" data-del="${c.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="6" class="muted">No customers yet. Add your first customer above.</td></tr>'}</tbody></table>
@@ -838,6 +917,8 @@ function customers() {
   document.querySelectorAll('[data-c]').forEach(el => el.onchange = async () => {
     const [id, f] = el.dataset.c.split('.'); const c = db.customers.find(x => x.id === id);
     if (f === 'name' && !el.value.trim()) { el.value = c.name; return; }
+    if (f === 'phone' && el.value.trim() && !phoneOk(el.value)) { alert('Please check the phone number'); el.value = c.phone || ''; return; }
+    if (f === 'email' && el.value.trim() && !emailOk(el.value)) { alert('Please check the email address'); el.value = c.email || ''; return; }
     c[f] = el.value.trim(); await save();
   });
   document.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
@@ -850,7 +931,10 @@ function customers() {
     if (!name) return alert('Customer name is required');
     if (db.customers.some(c => c.name.toLowerCase() === name.toLowerCase())) return alert('This customer already exists');
     const address = val('c_addr'), ship = val('c_ship');
-    db.customers.push({ id: uid('c'), name, address, shipAddress: ship === address ? '' : ship, gst: val('c_gst') });
+    const email = val('c_email'), phone = val('c_phone');
+    if (phone && !phoneOk(phone)) return alert('Please check the phone number');
+    if (email && !emailOk(email)) return alert('Please check the email address');
+    db.customers.push({ id: uid('c'), name, address, shipAddress: ship === address ? '' : ship, gst: val('c_gst'), phone, email });
     await save(); customers();
   };
 }
