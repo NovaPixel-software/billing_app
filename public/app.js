@@ -463,8 +463,8 @@ async function editor(id) {
     <div class="opts"><label><input type="checkbox" id="same" ${sameShip ? 'checked' : ''}> Ship To same as Bill To</label>
       <label><input type="checkbox" id="lnd" ${LD ? 'checked' : ''}> Show date on each item</label></div>
     <div class="card">
-      <table class="stack lines2"><thead><tr>${LD ? '<th style="width:132px">Date</th>' : ''}<th>Item</th>${H ? '<th style="width:98px">HSN/SAC</th>' : ''}<th class="n" style="width:70px">Qty</th>${U ? '<th style="width:88px">Unit</th>' : ''}<th class="n" style="width:92px">Rate (₹)</th>${D ? '<th class="n" style="width:70px">Disc %</th>' : ''}${G ? '<th class="n" style="width:92px">GST %</th>' : ''}<th class="n" style="width:100px">Amount</th><th style="width:40px"></th></tr></thead><tbody>
-      ${inv.lines.map((l, i) => `<tr>${LD ? `<td data-k="Date"><input type="date" data-l="${i}.date" value="${l.date || ''}"></td>` : ''}
+      <table class="stack lines2"><thead><tr><th style="width:34px" aria-label="Move"></th>${LD ? '<th style="width:132px">Date</th>' : ''}<th>Item</th>${H ? '<th style="width:98px">HSN/SAC</th>' : ''}<th class="n" style="width:70px">Qty</th>${U ? '<th style="width:88px">Unit</th>' : ''}<th class="n" style="width:92px">Rate (₹)</th>${D ? '<th class="n" style="width:70px">Disc %</th>' : ''}${G ? '<th class="n" style="width:92px">GST %</th>' : ''}<th class="n" style="width:100px">Amount</th><th style="width:40px"></th></tr></thead><tbody>
+      ${inv.lines.map((l, i) => `<tr><td data-k="Move" class="c-drag"><button type="button" class="drag" data-drag="${i}" title="Drag to move this line (or press ↑ ↓)" aria-label="Move line ${i + 1}">⋮⋮</button></td>${LD ? `<td data-k="Date"><input type="date" data-l="${i}.date" value="${l.date || ''}"></td>` : ''}
         <td data-k="Item" class="c-item"><input class="itemin" autocomplete="off" placeholder="Select or enter item" data-l="${i}.item" value="${esc(l.item)}"></td>
         ${H ? `<td data-k="HSN/SAC"><input data-l="${i}.hsn" value="${esc(l.hsn || '')}" placeholder="Optional"></td>` : ''}
         <td data-k="Qty"><input type="number" class="n" step="any" data-l="${i}.count" value="${l.count}" placeholder="0"></td>
@@ -570,6 +570,40 @@ async function editor(id) {
     });
     addEventListener('scroll', () => ddPlace(), true); addEventListener('resize', () => ddPlace());
     document.querySelectorAll('[data-del]').forEach(b => b.onclick = () => { inv.lines.splice(+b.dataset.del, 1); draw(); });
+    // drag a line by its handle to put it anywhere in the list (mouse or touch); ↑ / ↓ on the handle moves it too
+    const moveLine = (from, to) => {
+      if (to < 0 || to >= inv.lines.length || from === to) return;
+      const [l] = inv.lines.splice(from, 1); inv.lines.splice(to, 0, l); draw();
+      const h = document.querySelector(`[data-drag="${to}"]`); if (h) h.focus();
+    };
+    document.querySelectorAll('[data-drag]').forEach(h => {
+      h.onkeydown = e => {
+        if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+        e.preventDefault(); const i = +h.dataset.drag; moveLine(i, i + (e.key === 'ArrowUp' ? -1 : 1));
+      };
+      h.onpointerdown = e => {
+        if (e.button !== 0 || inv.lines.length < 2) return;
+        e.preventDefault();
+        const rows = [...h.closest('tbody').rows], from = +h.dataset.drag;
+        let to = from;
+        h.setPointerCapture(e.pointerId);
+        rows[from].classList.add('dragging'); document.body.classList.add('dragging-line');
+        const mark = () => rows.forEach((r, k) => { r.classList.toggle('drop-above', to < from && k === to); r.classList.toggle('drop-below', to > from && k === to); });
+        h.onpointermove = ev => {
+          // new place = how many of the other rows are above the pointer
+          to = rows.reduce((n, r, k) => { if (k === from) return n; const b = r.getBoundingClientRect(); return n + (ev.clientY > b.top + b.height / 2 ? 1 : 0); }, 0);
+          mark();
+          if (ev.clientY < 70) scrollBy(0, -12); else if (ev.clientY > innerHeight - 70) scrollBy(0, 12); // keep scrolling near the edges
+        };
+        const end = drop => {
+          h.onpointermove = h.onpointerup = h.onpointercancel = null;
+          rows.forEach(r => r.classList.remove('dragging', 'drop-above', 'drop-below')); document.body.classList.remove('dragging-line');
+          if (drop) moveLine(from, to);
+        };
+        h.onpointerup = () => end(true);
+        h.onpointercancel = () => end(false);
+      };
+    });
     $('add').onclick = () => { const last = inv.lines[inv.lines.length - 1]; inv.lines.push(newLine(last ? last.date : today())); draw(); };
     $('save').onclick = async () => {
       if (!inv.billTo.name.trim()) return alert('Bill To name is required');
