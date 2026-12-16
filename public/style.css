@@ -724,3 +724,15 @@ body.dragging-line,body.dragging-line *{cursor:grabbing!important;user-select:no
 .lines2 tr.drop-above td{box-shadow:inset 0 3px 0 var(--brand)}
 .lines2 tr.drop-below td{box-shadow:inset 0 -3px 0 var(--brand)}
 @media (max-width:760px){.lines2 td.c-drag{width:auto;text-align:left}.lines2 tr.drop-above{box-shadow:0 -3px 0 var(--brand)}.lines2 tr.drop-below{box-shadow:0 3px 0 var(--brand)}}
+
+/* menu / price list: choose which items go on it */
+.mpick-hd{display:flex;align-items:center;gap:10px 14px;flex-wrap:wrap;margin-bottom:10px}
+.mpick-hd .mpick-btns{margin-left:auto;display:flex;gap:6px}
+.mpick #mp_q{max-width:320px;margin-bottom:10px}
+.mpick-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:4px 14px;max-height:260px;overflow:auto;padding:2px}
+.mpick-it{display:flex;align-items:center;gap:8px;font-weight:400;font-size:13.5px;margin:0;padding:6px 8px;border-radius:8px;cursor:pointer}
+.mpick-it:hover{background:var(--tint)}
+.mpick-it input{width:auto;min-height:0;margin:0}
+.mpick-it span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mpick-it b{font-weight:600;font-size:12.5px;color:var(--muted);white-space:nowrap}
+.actions .btn[disabled]{opacity:.5;cursor:not-allowed}

@@ -1051,23 +1051,56 @@ async function items() {
 
 // ---------- items as a printable menu / price list ----------
 function itemMenu() {
-  const s = db.settings, list = db.items.filter(i => i.name);
-  const two = list.length > 12;
+  const s = db.settings, all = db.items.filter(i => i.name);
+  // items NOT on the menu are remembered (so items added later appear on the menu by default)
+  const hidden = new Set(Array.isArray(s.menuHide) ? s.menuHide : []);
+  let q = '', saveTimer = null;
+  const picked = () => all.filter(it => !hidden.has(it.id));
   $app.innerHTML = `
   <div class="actions no-print">
     <button class="btn primary" id="dl">Download PDF</button>
     <button class="btn" id="print">Print</button>
     <input id="m_title" value="${esc(s.menuTitle || 'Menu')}" placeholder="Enter title" maxlength="40" style="max-width:220px">
     <a class="btn" href="#/items" style="margin-left:auto">← Back</a></div>
-  <div class="paper menu" data-lines="${list.length > 80 ? 99 : 0}" style="${paperVars()}">
-    <div class="hd">${s.logo ? `<img src="${esc(s.logo)}" alt="${esc(s.name)}">` : `<div class="bigname">${esc(s.name)}</div>`}
+  <div class="card no-print mpick">
+    <div class="mpick-hd"><h2 style="margin:0">Choose items for the menu</h2><span class="muted" id="mp_cnt"></span>
+      <span class="mpick-btns"><button class="btn sm" type="button" id="mp_all">Select all</button><button class="btn sm" type="button" id="mp_none">Clear all</button></span></div>
+    ${all.length > 8 ? '<input id="mp_q" type="search" placeholder="Search items" autocomplete="off">' : ''}
+    <div class="mpick-list" id="mp_list"></div>
+    <p class="muted" style="margin:8px 0 0;font-size:12px">Only the ticked items are printed and downloaded. Your choice is remembered; new items are added ticked.</p>
+  </div>
+  <div class="paper menu" id="m_paper" style="${paperVars()}"></div>`;
+  const paper = document.getElementById('m_paper');
+  const drawPaper = () => {
+    const list = picked(), two = list.length > 12;
+    paper.dataset.lines = list.length > 80 ? 99 : 0;
+    paper.innerHTML = `<div class="hd">${s.logo ? `<img src="${esc(s.logo)}" alt="${esc(s.name)}">` : `<div class="bigname">${esc(s.name)}</div>`}
       <div class="co">${s.logo ? `<b>${esc(s.name)}</b>` : ''}${esc(s.address).split('\n').join('<br>')}${s.phone ? '<br>Ph: ' + esc(s.phone) : ''}</div></div>
     <div class="ttl" id="m_ttl">${esc(s.menuTitle || 'Menu')}</div>
-    ${list.length ? `<div class="mlist${two ? ' two' : ''}">${list.map(it => `<div class="mi"><div class="nm">${esc(it.name)}${it.details && colOn('details') ? `<small>${esc(it.details)}</small>` : ''}</div><div class="pr">₹ ${num(it.rate)}${it.unit ? `<small> / ${esc(it.unit)}</small>` : ''}</div></div>`).join('')}</div>` : '<p style="text-align:center;color:#777">No items yet. Add items first.</p>'}
-    <div class="thanks">${list.length} items · Rates in ₹, GST extra as applicable · ${fmtDate(today())}</div>
-  </div>`;
-  fitPaper();
-  const li = document.querySelector('.paper .hd img'); if (li && !li.complete) li.addEventListener('load', fitPaper, { once: true });
+    ${list.length ? `<div class="mlist${two ? ' two' : ''}">${list.map(it => `<div class="mi"><div class="nm">${esc(it.name)}${it.details && colOn('details') ? `<small>${esc(it.details)}</small>` : ''}</div><div class="pr">₹ ${num(it.rate)}${it.unit ? `<small> / ${esc(it.unit)}</small>` : ''}</div></div>`).join('')}</div>`
+      : `<p style="text-align:center;color:#777">${all.length ? 'No items selected. Tick the items you want on the menu above.' : 'No items yet. Add items first.'}</p>`}
+    <div class="thanks">${list.length} items · Rates in ₹, GST extra as applicable · ${fmtDate(today())}</div>`;
+    document.getElementById('mp_cnt').textContent = `${list.length} of ${all.length} selected`;
+    ['dl', 'print'].forEach(id => { document.getElementById(id).disabled = !list.length; });
+    fitPaper();
+    const li = paper.querySelector('.hd img'); if (li && !li.complete) li.addEventListener('load', fitPaper, { once: true });
+  };
+  const drawList = () => {
+    const t = q.toLowerCase(), shown = all.filter(it => !t || (it.name + ' ' + (it.details || '')).toLowerCase().includes(t));
+    document.getElementById('mp_list').innerHTML = shown.map(it => `<label class="mpick-it"><input type="checkbox" data-mp="${esc(it.id)}" ${hidden.has(it.id) ? '' : 'checked'}><span>${esc(it.name)}</span><b>₹${num(it.rate)}</b></label>`).join('') || '<p class="muted" style="margin:6px 0">No matching item</p>';
+    document.querySelectorAll('[data-mp]').forEach(cb => cb.onchange = () => { if (cb.checked) hidden.delete(cb.dataset.mp); else hidden.add(cb.dataset.mp); changed(); });
+  };
+  // remember the choice (saved shortly after the last tick, so quick clicking sends one save)
+  const changed = () => {
+    drawPaper();
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(async () => { s.menuHide = [...hidden].filter(id => all.some(it => it.id === id)); await save(); }, 600);
+  };
+  const setAll = on => { all.filter(it => !q || (it.name + ' ' + (it.details || '')).toLowerCase().includes(q.toLowerCase())).forEach(it => on ? hidden.delete(it.id) : hidden.add(it.id)); drawList(); changed(); };
+  document.getElementById('mp_all').onclick = () => setAll(true);
+  document.getElementById('mp_none').onclick = () => setAll(false);
+  const mq = document.getElementById('mp_q'); if (mq) mq.oninput = () => { q = mq.value.trim(); drawList(); };
+  drawList(); drawPaper();
   document.getElementById('print').onclick = () => { fitPaper(); window.print(); };
   document.getElementById('dl').onclick = e => downloadPdf(e.currentTarget, (s.menuTitle || 'Menu') + ' - ' + s.name);
   document.getElementById('m_title').oninput = e => { document.getElementById('m_ttl').textContent = e.target.value.trim() || 'Menu'; };
